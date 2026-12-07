@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Every Monday, so that a new release of a dependency that breaks the package shows up here
+  # before a user runs into it. The tests move uv.lock to the newest releases first.
+  schedule:
+    - cron: "41 4 * * 1"
 
 # Cancel superseded runs on the same ref to save minutes.
 concurrency:
@@ -44,6 +48,36 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
+      # The weekly run tests what a new install gets, the newest release of every dependency,
+      # rather than the versions in uv.lock.
+      - name: Move to the newest releases
+        if: github.event_name == 'schedule'
+        run: uv lock --upgrade
+      - name: Install dependencies
+        run: uv sync --group dev
+      - name: Run tests
+        run: uv run pytest
+
+  # The lowest release that pyproject.toml allows of each direct dependency, on the oldest
+  # supported Python. The other jobs install newer ones, so a lower bound that stopped working
+  # would go unnoticed. Same system packages as `test`, so that the PKCS#11 integration tests run
+  # against the lowest python-pkcs11 too.
+  lowest-direct:
+    runs-on: ubuntu-latest
+    env:
+      UV_RESOLUTION: lowest-direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcsclite-dev swig softhsm2 opensc
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        with:
+          enable-cache: true
+          # Its own cache, as it installs other versions than the jobs above.
+          cache-suffix: lowest-direct
+          python-version: "3.11"
       - name: Install dependencies
         run: uv sync --group dev
       - name: Run tests

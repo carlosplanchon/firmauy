@@ -499,7 +499,7 @@ requires-dist = [
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "pillow", specifier = ">=10.0.0" },
     { name = "pyhanko", extras = ["pkcs11"], specifier = ">=0.35.1" },
-    { name = "pyhanko-certvalidator", specifier = ">=0.31.1" },
+    { name = "pyhanko-certvalidator", specifier = ">=0.32.0" },
     { name = "pyscard", specifier = ">=2.3.1" },
     { name = "python-pkcs11", specifier = ">=0.9.4" },
     { name = "reportlab", specifier = ">=5.0.0" },
@@ -512,7 +512,7 @@ requires-dist = [
 dev = [
     { name = "hypothesis", specifier = ">=6" },
     { name = "pytest", specifier = ">=8" },
-    { name = "signxml", specifier = ">=4" },
+    { name = "signxml", specifier = ">=4.3" },
 ]
 
 [[package]]

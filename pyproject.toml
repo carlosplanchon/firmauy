@@ -33,7 +33,7 @@ dependencies = [
     "lxml>=6.1.1",
     "pillow>=10.0.0",
     "pyhanko[pkcs11]>=0.35.1",
-    "pyhanko-certvalidator>=0.31.1",
+    "pyhanko-certvalidator>=0.32.0",
     "pyscard>=2.3.1",
     "python-pkcs11>=0.9.4",
     "reportlab>=5.0.0",
@@ -61,7 +61,7 @@ where = ["src"]
 firmauy = ["data/*.pem", "data/PROVENANCE.md"]
 
 [dependency-groups]
-dev = ["pytest>=8", "signxml>=4", "hypothesis>=6"]
+dev = ["pytest>=8", "signxml>=4.3", "hypothesis>=6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

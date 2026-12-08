@@ -55,6 +55,25 @@ def test_version_flag_reports_package_version():
     assert f"firmauy {version('firmauy')}" in result.output
 
 
+# --- start-up ---------------------------------------------------------------
+
+def test_starting_firmauy_does_not_show_the_dsa_warning_from_pyhanko():
+    """cryptography 51 deprecated DSA and warns wherever one of its DSA types is imported. pyHanko
+    imports one as it loads, so every command printed the warning ahead of its own output. firmauy
+    has no DSA path, and ignores the warning when pyHanko raises it.
+
+    A fresh interpreter, because the warning is raised once, where pyHanko is first imported. There
+    it is made an error, which the import survives only with firmauy's filter in place. On
+    cryptography 50 nothing warns, and the test passes for that reason."""
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-W", "error:DSA is deprecated", "-c", "import firmauy"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def plain(output: str) -> str:
     """Help text with the colour taken out. **Every** assertion about help text goes through here.
 

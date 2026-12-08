@@ -558,7 +558,8 @@ with `warning` saying why. `kind` appears only in `sign-batch`, the one that mix
 `output` is `null` for an input whose type could not be detected. `ok` is `false` as soon as one
 file is not `ok`, matching the non-zero exit.
 
-Any failure, in these commands and in the verify commands, is reported the same way:
+Any failure, in these commands, in the verify commands and in `fetch-identity` and `fetch-photo`,
+is reported the same way:
 
 ```json
 {"schema_version": 2, "ok": false, "error_code": "incorrect_pin", "error": "Incorrect PIN."}
@@ -573,7 +574,9 @@ malformed PIN, or a card on its last try, as the message says), `reader_not_foun
 `--allow-private-network`), `timestamp_failed` (any other reason there was no timestamp),
 `file_not_found`, `invalid_argument`, or `operation_failed` for anything else. Codes may be added
 later, so treat one you do not know like `operation_failed`. The two timestamp codes are new in
-1.19.0; before, a failed timestamp came out as `operation_failed`.
+1.19.0; before, a failed timestamp came out as `operation_failed`. `fetch-identity` and
+`fetch-photo` report a failure this way since 1.22.0; before, they printed it on stderr even
+with `--json`.
 
 ## Verify a signed file (auto-detect)
 

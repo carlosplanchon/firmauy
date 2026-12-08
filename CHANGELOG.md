@@ -4,6 +4,79 @@ User-facing strings are a public surface: firmauy-desktop translates them by the
 entry that adds, changes or removes one lists it verbatim, with `{placeholders}` where the text is
 filled in at run time.
 
+## 1.22.0
+
+### `fetch-identity` and `fetch-photo` report a failure as JSON
+
+With `--json` or `--json-pretty`, a failure of `fetch-identity` or `fetch-photo` is now reported as
+the JSON error object on stdout, the one the signing and verify commands report:
+
+```json
+{"schema_version": 2, "ok": false, "error_code": "card_not_found", "error": "No card found in reader \"ACS ACR39U 00 00\". Insert the cédula and try again."}
+```
+
+Until now the two commands ignored the flag when they failed: the red `Error: ...` line went to
+stderr and stdout stayed empty, so a script had nothing to parse. Under `--json` that line is no
+longer printed: a script that read it from stderr has to read `error` from stdout instead. The
+exit code is still `1`.
+
+- `error_code` is `reader_not_found`, `card_not_found`, `invalid_argument`, or `operation_failed`
+  for anything else, such as a card that fails a command, or more than one reader and no
+  `--reader`.
+- The object is a single line, also with `--json-pretty`.
+- `fetch-photo --json` with a file path or `-` is reported the same way, as `invalid_argument`.
+  Its message is the same as before.
+- Without `--json` the output is the same as before. The one exception is an error that carries
+  no message: the line now ends with the name of its class, where it used to end at `Error:`.
+
+### Reading files from the card
+
+Both changes apply wherever firmauy reads a file from the cédula over PC/SC: `fetch-identity`,
+`fetch-photo`, `firmauy.api.fetch_identity()` and the certificate that `--native` reads.
+
+- **A `61 xx` answer to READ BINARY is followed.** A reader stack may answer READ BINARY with
+  `61 xx` and hand over the data through GET RESPONSE (T=0). firmauy did not ask for it, and the
+  read failed with `READ BINARY @{offset} failed: 61 {xx}`. It now collects the data, as it
+  already did for SELECT and for the signature. A card that answers `90 00` is sent the same
+  commands as before.
+- **A response that never ends is refused.** A card or reader that keeps answering `61 xx` with
+  more data used to hold the command for ever. A response collected through GET RESPONSE is now
+  refused once it passes 4096 bytes, sixteen times the longest one firmauy asks for, the 256-byte
+  signature. The limit also covers SELECT and the signature of `--native`.
+
+#### New string
+
+- `GET RESPONSE chain exceeded 4096 bytes.`
+  (the error of a command that talks to the card over PC/SC, when a response passes the limit)
+
+No other string was added, changed or removed.
+
+### No DSA warning from pyHanko
+
+cryptography 51 (2026-12-02) deprecated DSA and warns wherever one of its DSA types is imported.
+pyHanko imports one as it loads. So with cryptography 51, which a new install gets, every firmauy
+command began by printing this on stderr:
+
+```
+.../pyhanko/sign/signers/pdf_cms.py:20: CryptographyDeprecationWarning: DSA is deprecated and support will be removed in a future release. Use a more modern signature algorithm.
+```
+
+firmauy signs with the cédula's RSA key and has no DSA path, so the warning asked nothing of a
+firmauy user. It is no longer shown when pyHanko raises it. Raised from anywhere else it is still
+shown, and no other warning is filtered. The filter is added when `firmauy` is imported, so it
+holds for the Python API as well.
+
+### Dependencies and tests
+
+- `pyhanko-certvalidator` is required at 0.32.0 or later; it was 0.31.1. It is the oldest version
+  the test suite passes on.
+- The lock moves to cryptography 51.0.1, the version a new install gets, so CI tests it.
+  cryptography 50.0.0 is still the oldest one supported.
+- The reader commands are tested against a simulated PC/SC reader and cédula, on Linux and on
+  Windows. No test needs a reader or a card.
+- CI also tests the lowest versions of the direct dependencies that `pyproject.toml` allows, and
+  runs every Monday against the newest releases of the dependencies.
+
 ## 1.21.1
 
 Documentation only; no code changes. The README and the usage guide now say that firmauy runs on

@@ -1077,7 +1077,7 @@ JSON output (`--json-pretty`):
 }
 ```
 
-Fields absent on a specific card (e.g. no second lastname) are omitted from the output. The `schema_version` field follows the same stable contract as the verify commands. Exit codes: `0` on success, `1` on any error (no reader, no card, APDU failure).
+Fields absent on a specific card (e.g. no second lastname) are omitted from the output. The `schema_version` field follows the same stable contract as the verify commands. Exit codes: `0` on success, `1` on any error (no reader, no card, APDU failure). With `--json`, an error is reported on stdout as the error object described under [JSON output](#json-output---json).
 
 ## Read the cardholder's photo
 
@@ -1095,7 +1095,7 @@ firmauy fetch-photo --json-pretty        # ...indented for humans (implies --jso
 firmauy fetch-photo --json --redact      # ...without the image or any correlatable value
 ```
 
-With `--json` (or `--json-pretty`) a self-describing record is written to stdout instead of the raw image: `format`, `mime`, pixel `width`/`height`, `bytes`, the `sha256` and the `base64`-encoded image, alongside `schema_version` and the top-level `redacted` flag. It pairs with `fetch-identity --json` and embeds anywhere a data URI does (`data:image/jpeg;base64,...`).
+With `--json` (or `--json-pretty`) a self-describing record is written to stdout instead of the raw image: `format`, `mime`, pixel `width`/`height`, `bytes`, the `sha256` and the `base64`-encoded image, alongside `schema_version` and the top-level `redacted` flag. It pairs with `fetch-identity --json` and embeds anywhere a data URI does (`data:image/jpeg;base64,...`). A failure is reported as in `fetch-identity --json`: the error object on stdout and exit code `1`.
 
 ```json
 { "schema_version": 2, "redacted": false, "format": "jpeg", "mime": "image/jpeg",

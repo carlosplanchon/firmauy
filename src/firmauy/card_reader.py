@@ -128,8 +128,8 @@ def read_file(conn, fid: int) -> list:
             )
         chunk = min(size - offset, 0xF8)
         # transmit_collect, not raw transmit: a T=0 stack may answer READ BINARY with 61 xx and
-        # deliver the rest through GET RESPONSE. Reading only the first chunk silently truncated
-        # the file, and the follow-up GET RESPONSE was never sent.
+        # deliver the rest through GET RESPONSE. A raw transmit would stop at the 61 xx, which
+        # check_sw below takes for a failure.
         data, sw1, sw2 = transmit_collect(conn, [0x00, 0xB0, offset >> 8, offset & 0xFF, chunk])
         check_sw(sw1, sw2, f"READ BINARY @{offset}")
         if not data:

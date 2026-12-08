@@ -1141,6 +1141,7 @@ def test_fetch_photo_json_rejects_file_path(monkeypatch, capsys):
     # to read stderr to learn what happened.
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
+    assert payload["error_code"] == "invalid_argument"
     assert "cannot be combined" in payload["error"].lower()
 
 
@@ -1163,6 +1164,7 @@ def test_fetch_photo_json_rejects_explicit_default_path(monkeypatch, capsys):
     assert opened["n"] == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
+    assert payload["error_code"] == "invalid_argument"
     assert "cannot be combined" in payload["error"].lower()
 
 

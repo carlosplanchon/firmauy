@@ -2702,8 +2702,9 @@ def fetch_photo_cmd(
             )
         if json_output:
             # --json prints a text record to stdout; a binary file path or "-" would be ambiguous.
+            # BadParameter, so that the JSON error object reports it as invalid_argument.
             if output is not None:
-                raise RuntimeError(
+                raise typer.BadParameter(
                     "--json / --json-pretty write the photo record to stdout and cannot be combined "
                     "with a file path or '-'. Redirect instead, e.g. "
                     "`firmauy fetch-photo --json > cedula_foto.json`."

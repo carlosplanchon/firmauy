@@ -37,6 +37,12 @@ jobs:
           enable-cache: true
       - name: Build sdist and wheel
         run: uv build
+      # One PEP 740 attestation per file, signed with this workflow's identity (the same OIDC as
+      # the upload) and written next to it in dist/. uv publish uploads the ones it finds there
+      # but does not create them. PyPI checks each against the trusted publisher, and then shows
+      # which repository, workflow and commit the file came from.
+      - name: Generate PEP 740 attestations
+        uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a  # v0.0.7
       # In GitHub Actions with id-token write, uv publishes via trusted publishing (OIDC).
       # It fetches a short-lived, single-use token from PyPI, so nothing is stored anywhere.
       - name: Publish to PyPI

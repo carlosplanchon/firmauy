@@ -321,6 +321,114 @@ def test_read_file_bails_out_on_zero_byte_success_instead_of_looping():
         read_file(_StuckCard(), 0x7002)
 
 
+# PSO:CDS, the command whose answer the real card chains. The cards below answer any APDU alike.
+_CHAINED_APDU = [0x00, 0x2A, 0x9E, 0x9A, 0x00]
+
+
+class _EmptyGetResponseCard:
+    """A card that announces more data and, asked for it, brings none and announces it again.
+    Without a no-progress guard transmit_collect loops forever."""
+
+    def __init__(self):
+        self.apdus = 0
+
+    def transmit(self, apdu):
+        self.apdus += 1
+        assert self.apdus <= 2, "transmit_collect looped on an empty GET RESPONSE"
+        return [], 0x61, 0x10
+
+
+def test_transmit_collect_bails_out_on_empty_get_response_instead_of_looping():
+    from firmauy.card_reader import transmit_collect
+
+    with pytest.raises(RuntimeError, match="no data"):
+        transmit_collect(_EmptyGetResponseCard(), _CHAINED_APDU)
+
+
+class _EndlessChainCard:
+    """A card that answers every APDU with ``chunk`` bytes and 61 xx: there is always more, and
+    every GET RESPONSE brings data, so the no-progress guard never fires. The card stops the test
+    on its own, so that a missing limit fails it instead of hanging it."""
+
+    def __init__(self, chunk: int):
+        self.chunk = chunk
+        self.apdus = 0
+
+    def transmit(self, apdu):
+        self.apdus += 1
+        assert self.apdus <= 10_000, "transmit_collect kept asking a card that never stops"
+        return [0xAA] * self.chunk, 0x61, self.chunk & 0xFF
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 256])
+def test_transmit_collect_gives_up_on_a_chain_that_never_ends(chunk):
+    from firmauy.card_reader import _MAX_RESPONSE_BYTES, transmit_collect
+
+    card = _EndlessChainCard(chunk)
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        transmit_collect(card, _CHAINED_APDU)
+    # It stops at the first chunk that takes the response past the limit.
+    assert card.apdus == _MAX_RESPONSE_BYTES // chunk + 1
+
+
+class _FiniteChainCard:
+    """A card whose response is ``total`` bytes long, delivered in 256-byte chunks over 61 xx."""
+
+    def __init__(self, total: int):
+        self.left = total
+
+    def transmit(self, apdu):
+        size = min(self.left, 256)
+        self.left -= size
+        if self.left:
+            return [0xAA] * size, 0x61, min(self.left, 256) & 0xFF
+        return [0xAA] * size, 0x90, 0x00
+
+
+def test_transmit_collect_limit_is_on_the_length_of_the_response():
+    from firmauy.card_reader import _MAX_RESPONSE_BYTES, transmit_collect
+
+    # A response of exactly the limit is collected whole...
+    data, sw1, sw2 = transmit_collect(_FiniteChainCard(_MAX_RESPONSE_BYTES), _CHAINED_APDU)
+    assert (len(data), sw1, sw2) == (_MAX_RESPONSE_BYTES, 0x90, 0x00)
+    # ...and one byte more is refused, although the card had finished: no command here asks for
+    # anything near that long.
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        transmit_collect(_FiniteChainCard(_MAX_RESPONSE_BYTES + 1), _CHAINED_APDU)
+
+
+def test_select_gives_up_on_an_fci_that_never_ends():
+    from firmauy.card_reader import select_applet, select_file
+
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        select_applet(_EndlessChainCard(32))
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        select_file(_EndlessChainCard(32), 0x7002)
+
+
+class _EndlessReadCard(_FakeCard):
+    """SELECT answers as usual, but READ BINARY and every GET RESPONSE after it answer 61 xx with
+    data. Without the limit read_file never comes back from its first READ BINARY."""
+
+    def __init__(self):
+        super().__init__(bytes(16))
+        self.apdus = 0
+
+    def transmit(self, apdu):
+        if apdu[:2] in ([0x00, 0xB0], [0x00, 0xC0]):       # READ BINARY, GET RESPONSE
+            self.apdus += 1
+            assert self.apdus <= 10_000, "read_file kept asking a card that never stops"
+            return [0xAA] * 16, 0x61, 0x10
+        return super().transmit(apdu)
+
+
+def test_read_file_gives_up_when_read_binary_never_stops_announcing_data():
+    from firmauy.card_reader import read_file
+
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        read_file(_EndlessReadCard(), 0x7002)
+
+
 # --- photo JSON record (dimensions, metadata, redaction) --------------------
 
 def _jpeg_with_dims(width: int, height: int) -> bytes:

@@ -55,11 +55,19 @@ def check_sw(sw1: int, sw2: int, what: str) -> None:
         raise RuntimeError(f"{what} failed: {sw1:02X} {sw2:02X}")
 
 
+# The longest response asked for through transmit_collect is the 256-byte signature (PSO:CDS, in
+# native_card), so 4 KiB is ample, and it ends the GET RESPONSE loop when a card or reader never
+# stops answering 61 xx.
+_MAX_RESPONSE_BYTES = 4096
+
+
 def transmit_collect(conn, apdu) -> tuple:
     """Transmit an APDU and collect chained 61 xx continuations via GET RESPONSE.
 
     Returns ``(data, sw1, sw2)`` with all response chunks concatenated: loops while the card
-    announces more data, as a T=0 stack may deliver a long response in chunks."""
+    announces more data, as a T=0 stack may deliver a long response in chunks. Raises rather than
+    loop without end: when a GET RESPONSE brings no data while more is announced, and when the
+    response grows past ``_MAX_RESPONSE_BYTES``."""
     data, sw1, sw2 = conn.transmit(list(apdu))
     buf = list(data)
     while sw1 == 0x61:
@@ -68,6 +76,10 @@ def transmit_collect(conn, apdu) -> tuple:
         if not data and sw1 == 0x61:
             # No bytes but still "more data available": bail out rather than loop forever.
             raise RuntimeError("GET RESPONSE returned no data despite more being announced.")
+        if len(buf) > _MAX_RESPONSE_BYTES:
+            # Bytes every time, but longer than any response asked for here: a chain that is not
+            # going to end. Bail out as well.
+            raise RuntimeError(f"GET RESPONSE chain exceeded {_MAX_RESPONSE_BYTES} bytes.")
     return buf, sw1, sw2
 
 

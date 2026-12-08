@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
 from firmauy import native_card
+from firmauy.card_reader import _MAX_RESPONSE_BYTES
 from firmauy.errors import PinFormatError, PinLastTryError, PinLockedError
 from firmauy.native_card import _ALGO_HASH, check_pin_status, sign_message, verify_pin
 
@@ -147,6 +148,16 @@ def test_sign_message_collects_chained_get_response():
     assert sign_message(conn, b"data") == _SIG
     get_responses = [a for a in conn.log if a[1] == 0xC0]
     assert get_responses == [[0x00, 0xC0, 0x00, 0x00, 0x00], [0x00, 0xC0, 0x00, 0x00, 0x80]]
+
+
+def test_sign_message_gives_up_on_a_signature_that_never_ends():
+    # A card or reader that answers every GET RESPONSE with 61 xx would hold the signing step for
+    # ever. transmit_collect cuts the chain at its limit, 16 times the 256 bytes of a signature.
+    rounds = _MAX_RESPONSE_BYTES // 256 + 1
+    conn = FakeConn(get_responses=[(bytes(256), 0x61, 0x00)] * rounds)
+    with pytest.raises(RuntimeError, match="GET RESPONSE chain exceeded"):
+        sign_message(conn, b"data")
+    assert len([a for a in conn.log if a[1] == 0xC0]) == rounds
 
 
 def test_sign_message_rejects_empty_signature():

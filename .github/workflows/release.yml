@@ -32,9 +32,11 @@ jobs:
             echo "::error::Tag v$tag does not match pyproject.toml version $pkg. Commit the version bump, then re-tag that commit."
             exit 1
           fi
+      # No uv cache here: what goes to PyPI is built from scratch, never from a cache that another
+      # run saved. setup-uv's default, auto, already skips the cache for a tag push; false says so.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
       - name: Build sdist and wheel
         run: uv build
       # One PEP 740 attestation per file, signed with this workflow's identity (the same OIDC as

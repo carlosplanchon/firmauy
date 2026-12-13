@@ -8,7 +8,7 @@ updates:
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     open-pull-requests-limit: 5
     groups:
       # One PR for all minor and patch bumps, to cut noise and CI runs. Major
@@ -21,7 +21,7 @@ updates:
           - "patch"
     ignore:
       # Every pyhanko[pkcs11] release so far requires python-pkcs11 below 0.10, so a bump past
-      # it cannot resolve and turns the weekly run red. Drop this once pyHanko relaxes the pin.
+      # it cannot resolve and turns the monthly run red. Drop this once pyHanko relaxes the pin.
       - dependency-name: "python-pkcs11"
         versions: [">=0.10"]
 
@@ -29,7 +29,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
       github-actions:
         patterns:

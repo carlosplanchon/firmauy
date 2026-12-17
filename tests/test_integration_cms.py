@@ -216,7 +216,7 @@ def test_sign_any_batch_signs_all(softhsm_token, tmp_path):
         assert all(c.ok for c in res.checks), [(c.name, c.detail) for c in res.checks if not c.ok]
 
 
-def test_api_sign_file_direct_pin_pkcs11(softhsm_token, tmp_path, monkeypatch):
+def test_api_sign_file_direct_pin_pkcs11(softhsm_token, tmp_path, softhsm_in_process):
     """firmauy.api.sign_file signs in-process with a directly supplied PIN (no prompt, no subprocess).
 
     Drives the public API's PKCS#11 path against SoftHSM2, exercising the pin= injection the desktop
@@ -225,9 +225,9 @@ def test_api_sign_file_direct_pin_pkcs11(softhsm_token, tmp_path, monkeypatch):
     from firmauy.api import SignReport, sign_file
 
     module, env, cert = softhsm_token
-    # The API loads the PKCS#11 module in THIS process, so SoftHSM must find its config through the
-    # environment (the fixture only set it in the subprocess env it returns).
-    monkeypatch.setenv("SOFTHSM2_CONF", env["SOFTHSM2_CONF"])
+    # The API loads the PKCS#11 module in THIS process, so SoftHSM must find its config here too
+    # (the fixture only set it in the subprocess env it returns), and has to read it again.
+    softhsm_in_process(module, env["SOFTHSM2_CONF"])
 
     input_file = tmp_path / "payload-api.bin"
     payload = b"api in-process \x00\x01\x02 contents\n"
@@ -265,7 +265,7 @@ def test_api_sign_file_rejects_empty_pin(tmp_path):
         sign_file(f, "", native=False)
 
 
-def test_api_sign_file_with_pin_provider(softhsm_token, tmp_path, monkeypatch):
+def test_api_sign_file_with_pin_provider(softhsm_token, tmp_path, softhsm_in_process):
     """firmauy.api.sign_file accepts a lazy pin_provider callback instead of a direct pin=.
 
     The provider is invoked only at the point of use (after the PIN-free cert read), which lets a
@@ -273,7 +273,7 @@ def test_api_sign_file_with_pin_provider(softhsm_token, tmp_path, monkeypatch):
     from firmauy.api import SignReport, sign_file
 
     module, env, cert = softhsm_token
-    monkeypatch.setenv("SOFTHSM2_CONF", env["SOFTHSM2_CONF"])
+    softhsm_in_process(module, env["SOFTHSM2_CONF"])
 
     input_file = tmp_path / "payload-provider.bin"
     input_file.write_bytes(b"lazy pin contents\n")
@@ -294,7 +294,9 @@ def test_api_sign_file_with_pin_provider(softhsm_token, tmp_path, monkeypatch):
     assert calls == [1]  # invoked exactly once, lazily
 
 
-def test_api_sign_file_wrong_pin_raises_incorrect_pin_error(softhsm_token, tmp_path, monkeypatch):
+def test_api_sign_file_wrong_pin_raises_incorrect_pin_error(
+    softhsm_token, tmp_path, softhsm_in_process,
+):
     """A wrong PIN on the PKCS#11 path surfaces as IncorrectPinError through the public API.
 
     Safe to exercise here: the SoftHSM token is a throwaway per-test store, so a failed login
@@ -302,7 +304,7 @@ def test_api_sign_file_wrong_pin_raises_incorrect_pin_error(softhsm_token, tmp_p
     from firmauy.api import IncorrectPinError, sign_file
 
     module, env, cert = softhsm_token
-    monkeypatch.setenv("SOFTHSM2_CONF", env["SOFTHSM2_CONF"])
+    softhsm_in_process(module, env["SOFTHSM2_CONF"])
 
     input_file = tmp_path / "payload-wrongpin.bin"
     input_file.write_bytes(b"contents\n")

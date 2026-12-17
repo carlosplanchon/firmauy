@@ -8,8 +8,10 @@ error branches that are impossible or dangerous to reproduce on the real card
 
 Each test provisions a throwaway "fake cédula" token with SoftHSM2 (same idea as
 scripts/dev-softhsm-setup.sh) and runs `firmauy` in a subprocess, so every case
-gets its own freshly-initialised module. The whole module is skipped when
-SoftHSM2 / OpenSC / OpenSSL are not installed.
+gets its own freshly-initialised module. The tests of `firmauy.api` load the
+module in this process instead, and get the same from the `softhsm_in_process`
+fixture. The whole module is skipped when SoftHSM2 / OpenSC / OpenSSL are not
+installed.
 """
 
 import datetime
@@ -189,13 +191,13 @@ class _SoftHSM:
         )
 
 
-@pytest.fixture
-def softhsm(tmp_path):
+def _new_store(base) -> _SoftHSM:
+    """An empty SoftHSM store under ``base``, with the environment that points the tools at it."""
     module = _softhsm_module()
     assert module is not None  # guarded by pytestmark
 
-    conf = tmp_path / "softhsm2.conf"
-    tokendir = tmp_path / "tokens"
+    conf = base / "softhsm2.conf"
+    tokendir = base / "tokens"
     tokendir.mkdir()
     conf.write_text(
         f"directories.tokendir = {tokendir}\n"
@@ -203,7 +205,12 @@ def softhsm(tmp_path):
         "log.level = ERROR\n"
     )
     env = {**os.environ, "SOFTHSM2_CONF": str(conf)}
-    return _SoftHSM(module, env, tmp_path)
+    return _SoftHSM(module, env, base)
+
+
+@pytest.fixture
+def softhsm(tmp_path):
+    return _new_store(tmp_path)
 
 
 @pytest.fixture
@@ -310,7 +317,7 @@ def test_sign_via_softhsm_produces_valid_signature(softhsm, sample_pdf, tmp_path
         assert status.coverage.name == "ENTIRE_FILE"
 
 
-def test_api_sign_pdf_direct_pin(softhsm, sample_pdf, tmp_path, monkeypatch):
+def test_api_sign_pdf_direct_pin(softhsm, sample_pdf, tmp_path, softhsm_in_process):
     """firmauy.api.sign_pdf signs a PDF in-process with a directly supplied PIN (PAdES embedded).
 
     The desktop app calls this for PDFs so the user gets a signed PDF back, not a detached .p7s."""
@@ -322,8 +329,9 @@ def test_api_sign_pdf_direct_pin(softhsm, sample_pdf, tmp_path, monkeypatch):
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    # The API loads the PKCS#11 module in this process, so SoftHSM reads its config from the env.
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    # The API loads the PKCS#11 module in this process, so SoftHSM has to read this store's config
+    # here, not only in the subprocesses.
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     output_pdf = tmp_path / "signed_api.pdf"
     report = sign_pdf(
@@ -763,7 +771,7 @@ def test_hybrid_xref_pdf_rejected_then_signed_and_verified(softhsm, hybrid_pdf, 
     assert any("hybrid cross-reference" in c.name for c in res.checks)   # relaxed-mode note present
 
 
-def test_api_sign_auto_signs_pdf_as_pades(softhsm, sample_pdf, tmp_path, monkeypatch):
+def test_api_sign_auto_signs_pdf_as_pades(softhsm, sample_pdf, tmp_path, softhsm_in_process):
     """firmauy.api.sign auto-detects a PDF and signs it as embedded PAdES."""
     from firmauy.api import SignReport, sign
 
@@ -773,7 +781,7 @@ def test_api_sign_auto_signs_pdf_as_pades(softhsm, sample_pdf, tmp_path, monkeyp
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     out = tmp_path / "auto_signed.pdf"
     report = sign(
@@ -792,7 +800,7 @@ def test_api_sign_auto_signs_pdf_as_pades(softhsm, sample_pdf, tmp_path, monkeyp
         assert len(PdfFileReader(f).embedded_signatures) == 1
 
 
-def test_api_sign_files_mixed_one_session(softhsm, sample_pdf, tmp_path, monkeypatch):
+def test_api_sign_files_mixed_one_session(softhsm, sample_pdf, tmp_path, softhsm_in_process):
     """firmauy.api.sign_files signs a PDF, an XML and a binary in one session (three SignReports)."""
     from firmauy.api import SignReport, sign_files
 
@@ -802,7 +810,7 @@ def test_api_sign_files_mixed_one_session(softhsm, sample_pdf, tmp_path, monkeyp
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     xml = tmp_path / "d.xml"
     xml.write_bytes(b'<?xml version="1.0" encoding="UTF-8"?>\n<D xmlns="http://x.uy"><a>1</a></D>')
@@ -828,7 +836,7 @@ def test_api_sign_files_mixed_one_session(softhsm, sample_pdf, tmp_path, monkeyp
         assert r.verified is False       # verify was not requested for the batch
 
 
-def test_api_list_tokens_and_certs(softhsm, tmp_path, monkeypatch):
+def test_api_list_tokens_and_certs(softhsm, tmp_path, softhsm_in_process):
     """firmauy.api.list_tokens / list_certs introspect a SoftHSM token in-process (no PIN)."""
     from firmauy.api import CertInfo, TokenInfo, list_certs, list_tokens
 
@@ -838,7 +846,7 @@ def test_api_list_tokens_and_certs(softhsm, tmp_path, monkeypatch):
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     tokens = list_tokens(pkcs11_lib=softhsm.module)
     assert any(isinstance(t, TokenInfo) and t.label == "test-cedula" for t in tokens)
@@ -858,7 +866,34 @@ def test_api_list_tokens_and_certs(softhsm, tmp_path, monkeypatch):
     assert list_certs(pkcs11_lib=softhsm.module, token_label="test-cedula", cert_id="99") == []
 
 
-def test_api_sign_files_pin_provider_called_once(softhsm, sample_pdf, tmp_path, monkeypatch):
+def test_softhsm_in_process_reads_the_store_it_is_given(softhsm, tmp_path, softhsm_in_process):
+    """Two stores loaded one after the other in this process: each load lists its own token.
+
+    SoftHSM reads SOFTHSM2_CONF in C_Initialize only, and python-pkcs11 keeps the module
+    initialised, so a second load that only sets the variable still lists the first store. The API
+    tests used to do just that, and each of them except the first one to run signed with another
+    test's token."""
+    from firmauy.api import list_tokens
+
+    other_base = tmp_path / "other"
+    other_base.mkdir()
+    other = _new_store(other_base)
+    softhsm.init_token("first-store")
+    other.init_token("second-store")
+
+    def labels() -> set:
+        return {t.label for t in list_tokens(pkcs11_lib=softhsm.module)}
+
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
+    assert "first-store" in labels()
+
+    softhsm_in_process(other.module, other.env["SOFTHSM2_CONF"])
+    seen = labels()
+    assert "second-store" in seen
+    assert "first-store" not in seen
+
+
+def test_api_sign_files_pin_provider_called_once(softhsm, sample_pdf, tmp_path, softhsm_in_process):
     """sign_files invokes pin_provider exactly once for the whole batch (one session, one PIN)."""
     from firmauy.api import sign_files
 
@@ -868,7 +903,7 @@ def test_api_sign_files_pin_provider_called_once(softhsm, sample_pdf, tmp_path, 
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     blob = tmp_path / "a.bin"
     blob.write_bytes(b"x")
@@ -890,7 +925,9 @@ def test_api_sign_files_pin_provider_called_once(softhsm, sample_pdf, tmp_path, 
     assert calls == [1]  # one PIN check for the whole batch, not one per file
 
 
-def test_api_sign_files_reports_progress_per_file(softhsm, sample_pdf, tmp_path, monkeypatch):
+def test_api_sign_files_reports_progress_per_file(
+    softhsm, sample_pdf, tmp_path, softhsm_in_process,
+):
     """progress fires once per output, after it is written, so a GUI can fill a bar honestly."""
     from firmauy.api import sign_files
 
@@ -900,7 +937,7 @@ def test_api_sign_files_reports_progress_per_file(softhsm, sample_pdf, tmp_path,
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     a = tmp_path / "a.bin"
     a.write_bytes(b"uno")
@@ -919,7 +956,7 @@ def test_api_sign_files_reports_progress_per_file(softhsm, sample_pdf, tmp_path,
 
 
 def test_api_sign_files_keeps_the_partial_work_when_one_file_fails(
-    softhsm, sample_pdf, tmp_path, monkeypatch,
+    softhsm, sample_pdf, tmp_path, softhsm_in_process,
 ):
     """Fail-fast, but not silently. The signatures already written are real and valid, and the
     caller needs them to say "2 of 3 were signed" instead of only "it failed"."""
@@ -931,7 +968,7 @@ def test_api_sign_files_keeps_the_partial_work_when_one_file_fails(
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     a = tmp_path / "a.bin"
     a.write_bytes(b"uno")
@@ -961,7 +998,7 @@ def test_api_sign_files_keeps_the_partial_work_when_one_file_fails(
     assert isinstance(exc.__cause__, OutputExistsError)  # the real reason is still reachable
 
 
-def test_api_sign_files_stops_between_files_when_asked(softhsm, tmp_path, monkeypatch):
+def test_api_sign_files_stops_between_files_when_asked(softhsm, tmp_path, softhsm_in_process):
     """A long batch has to be interruptible, and the only safe place is a file boundary: an
     output is written whole or not at all."""
     from firmauy.api import BatchSignCancelled, sign_files
@@ -972,7 +1009,7 @@ def test_api_sign_files_stops_between_files_when_asked(softhsm, tmp_path, monkey
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     paths = []
     for name in ("a.bin", "b.bin", "c.bin"):
@@ -997,7 +1034,7 @@ def test_api_sign_files_stops_between_files_when_asked(softhsm, tmp_path, monkey
     assert not (tmp_path / "c.bin.p7s").exists()                # never started
 
 
-def test_api_sign_files_can_be_stopped_before_it_starts(softhsm, tmp_path, monkeypatch):
+def test_api_sign_files_can_be_stopped_before_it_starts(softhsm, tmp_path, softhsm_in_process):
     """Cancelling while the PIN prompt is still up must not sign anything."""
     from firmauy.api import BatchSignCancelled, sign_files
 
@@ -1007,7 +1044,7 @@ def test_api_sign_files_can_be_stopped_before_it_starts(softhsm, tmp_path, monke
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     src = tmp_path / "a.bin"
     src.write_bytes(b"contenido")
@@ -1021,7 +1058,7 @@ def test_api_sign_files_can_be_stopped_before_it_starts(softhsm, tmp_path, monke
     assert not (tmp_path / "a.bin.p7s").exists()
 
 
-def test_api_sign_files_without_the_callback_is_unchanged(softhsm, tmp_path, monkeypatch):
+def test_api_sign_files_without_the_callback_is_unchanged(softhsm, tmp_path, softhsm_in_process):
     from firmauy.api import sign_files
 
     key, cert = _write_cert(
@@ -1030,7 +1067,7 @@ def test_api_sign_files_without_the_callback_is_unchanged(softhsm, tmp_path, mon
     )
     softhsm.init_token("test-cedula")
     softhsm.import_pair("test-cedula", key, cert, "01")
-    monkeypatch.setenv("SOFTHSM2_CONF", softhsm.env["SOFTHSM2_CONF"])
+    softhsm_in_process(softhsm.module, softhsm.env["SOFTHSM2_CONF"])
 
     src = tmp_path / "a.bin"
     src.write_bytes(b"contenido")

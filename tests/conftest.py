@@ -1,8 +1,10 @@
-"""Shared fixtures: in-memory x509 test certificates, and the Hypothesis profiles."""
+"""Shared fixtures: in-memory x509 test certificates, SoftHSM loaded in the test process, and the
+Hypothesis profiles."""
 
 import datetime
 import os
 
+import pkcs11
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -84,6 +86,37 @@ def cert_valid() -> x509.Certificate:
 def cert_expired() -> x509.Certificate:
     past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=400)
     return _build_cert(_SUBJECT, _ISSUER, past)
+
+
+@pytest.fixture
+def softhsm_in_process(monkeypatch):
+    """Point SoftHSM at a test's token store for code that loads the module in this process.
+
+    The fixture is a function, ``use(module, conf)``: the module's path and the store's
+    ``softhsm2.conf``. Call it once the store holds its tokens, and before the code under test
+    loads the module. SoftHSM does not see a token that another process adds after it was
+    initialised.
+
+    Setting ``SOFTHSM2_CONF`` is not enough. SoftHSM reads it in ``C_Initialize``, and python-pkcs11
+    keeps a loaded module initialised for as long as the process lives. Only the first test to load
+    the module would get its own store, and every later one would sign with the first one's token.
+    Nothing fails when that happens, because the tokens are alike. So the module is initialised
+    again here, and finalised when the test ends, which keeps it from staying on the store of a
+    test that is over.
+    """
+    used = []
+
+    def use(module: str, conf: str) -> None:
+        monkeypatch.setenv("SOFTHSM2_CONF", conf)
+        # Either this loads the module or an earlier test did. Initialising it again covers both.
+        lib = pkcs11.lib(module)
+        lib.reinitialize()
+        used.append(lib)
+
+    yield use
+
+    for lib in used:
+        lib.finalize()
 
 
 # --- property-based testing profiles ------------------------------------------

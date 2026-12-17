@@ -215,13 +215,13 @@ def test_sign_xml_batch_signs_all(softhsm_token, tmp_path):
         assert len(refs) == 2
 
 
-def test_api_sign_xml_direct_pin(softhsm_token, tmp_path, monkeypatch):
+def test_api_sign_xml_direct_pin(softhsm_token, tmp_path, softhsm_in_process):
     """firmauy.api.sign_xml signs an XML in-process with a directly supplied PIN (XAdES embedded)."""
     from firmauy.api import SignReport, sign_xml
     from firmauy.xml_verify import verify_xml
 
     module, env, cert = softhsm_token
-    monkeypatch.setenv("SOFTHSM2_CONF", env["SOFTHSM2_CONF"])
+    softhsm_in_process(module, env["SOFTHSM2_CONF"])
 
     input_xml = tmp_path / "doc.xml"
     input_xml.write_bytes(

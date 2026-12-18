@@ -1,5 +1,7 @@
 # Dependabot configuration for FirmaUY.
 # Keeps Python dependencies (via uv) and GitHub Actions up to date.
+# New releases wait a week first, since a compromised release is usually caught
+# within days. Security updates do not wait.
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates
 version: 2
 updates:
@@ -9,6 +11,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       # One PR for all minor and patch bumps, to cut noise and CI runs. Major
@@ -30,6 +34,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:

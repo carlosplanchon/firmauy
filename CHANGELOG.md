@@ -4,6 +4,13 @@ User-facing strings are a public surface: firmauy-desktop translates them by the
 entry that adds, changes or removes one lists it verbatim, with `{placeholders}` where the text is
 filled in at run time.
 
+## 1.22.1
+
+Documentation only; no code changes. The DeepWiki badge in the README is now drawn by Shields.io,
+since GitHub stopped showing the one deepwiki.com serves; this release exists so that the PyPI page
+shows it too. It is also the first release published with attestations: PyPI lists, for each file,
+the repository and workflow that uploaded it.
+
 ## 1.22.0
 
 ### `fetch-identity` and `fetch-photo` report a failure as JSON

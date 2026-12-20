@@ -18,11 +18,12 @@ import io
 import itertools
 from pathlib import Path
 
+import pytest
 from asn1crypto import keys as asn1keys
 from asn1crypto import x509 as asn1x509
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.pdf_utils import generic
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
@@ -36,6 +37,7 @@ from firmauy.cms_sign import sign_cms_detached
 from firmauy.cms_verify import verify_cms
 from firmauy.pdf_verify import verify_pdf
 from firmauy.verify_common import extract_timestamp_token
+from firmauy.xml_sign import sign_xml
 from firmauy.xml_verify import verify_xml
 
 DATA = b"contenido a firmar"
@@ -645,8 +647,9 @@ def test_a_p7s_timestamp_is_judged_at_gentime_and_not_at_verification_time():
 # PDF and CMS did not, so the same situation gave VALID in one format and INDETERMINATE in the
 # other two.
 
-def _chain(cn: str, *, leaf_days: int, timestamping: bool = False):
-    """``(ca, leaf, leaf_key)``: a CA and a leaf it issues, expiring in ``leaf_days``.
+def _chain(cn: str, *, leaf_days: int, timestamping: bool = False, leaf_from_days: int = -1):
+    """``(ca, leaf, leaf_key)``: a CA and a leaf it issues, valid from ``leaf_from_days`` until
+    ``leaf_days`` days from now.
 
     Built here rather than borrowed from test_xades_t, which omits KeyUsage on its leaves. XAdES
     validates the chain itself and does not mind, but pyHanko enforces key usage on a CMS signer,
@@ -672,7 +675,7 @@ def _chain(cn: str, *, leaf_days: int, timestamping: bool = False):
                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
                .issuer_name(ca_name).public_key(leaf_key.public_key())
                .serial_number(x509.random_serial_number())
-               .not_valid_before(now - datetime.timedelta(days=1))
+               .not_valid_before(now + datetime.timedelta(days=leaf_from_days))
                .not_valid_after(now + datetime.timedelta(days=leaf_days))
                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
                .add_extension(x509.KeyUsage(
@@ -754,6 +757,145 @@ def test_the_three_formats_agree_about_an_expired_signer_with_a_trusted_stamp(tm
         "xml": verify_xml(xml, **kw)[0].indication,
     }
     assert set(said.values()) == {"VALID"}, said
+
+
+# --- every trust and time state, each format against the verdict it calls for ----------
+#
+# docs/security-invariants.md lists "cross-format agreement is asserted on one scenario" as a
+# known gap: invariant 8 rested on the test above alone, the one scenario that was wrong (C4).
+# Agreement alone would also pass with all three formats wrong in the same way, so here each
+# format is held to the verdict _expected writes down from the documented rules, never to one
+# read off a verifier.
+
+# Each stamp state: which file is verified, and which TSA anchors are passed.
+_STAMP_STATES = {
+    "absent": ("plain", None),
+    "absent-tsa-anchor-given": ("plain", "tsa"),
+    "unvalidated": ("stamped", None),
+    "trusted": ("stamped", "tsa"),
+    "wrong-anchor": ("stamped", "other"),
+    "forged": ("forged", None),
+    "forged-tsa-anchor-given": ("forged", "tsa"),
+}
+
+# Each signer time state: which certificate signs, how long after signing it is verified, and
+# whether that certificate is valid at the genTime, which is when it signed, and when verified.
+_SIGNER_TIMES = {
+    "signer-valid": ("current", datetime.timedelta(hours=1), True, True),
+    "signer-expired-since": ("current", datetime.timedelta(days=2), True, False),
+    "signer-expired-before-signing": ("expired", datetime.timedelta(hours=1), False, False),
+    "signer-not-yet-valid-at-signing": ("future", datetime.timedelta(days=2), False, True),
+}
+
+
+def _expected(signer_anchors: bool, signer_time: str, stamp: str) -> str:
+    """The verdict a state calls for, from the rules the documentation states: the indications and
+    the timestamp block in docs/usage.md, and the definition of a usable validation time in
+    docs/security-invariants.md.
+
+    Nothing here touches what the signature covers, so nothing is INVALID (invariant 2). VALID
+    needs three things. Signer anchors, since without them trust is skipped. A certificate that
+    holds at the moment it is judged at, which is the genTime under a trusted stamp and the
+    verification time otherwise (invariant 4). And no timestamp that fails its checks. A forged
+    token fails them whatever the anchors (invariant 3), and so does a sound one whose chain does
+    not reach the TSA anchors given. One that nobody gave anchors for is only asserted, and holds
+    nothing back (invariant 6)."""
+    _which, _after, valid_at_gen_time, valid_when_verified = _SIGNER_TIMES[signer_time]
+    holds = valid_at_gen_time if stamp == "trusted" else valid_when_verified
+    stamp_fails = stamp in ("wrong-anchor", "forged", "forged-tsa-anchor-given")
+    return "VALID" if signer_anchors and holds and not stamp_fails else "INDETERMINATE"
+
+
+@pytest.fixture(scope="module")
+def signed_in_three_formats(tmp_path_factory):
+    """Three signers, each in all three formats: unstamped, stamped, and stamped with the token's
+    own signature forged. One certificate is valid when it signs and expires tomorrow, one expired
+    the day before it signs, and one becomes valid the day after. Built once for the module, since
+    every RSA key costs real time."""
+    from test_xades_t import XML, _forge_the_token_signature, _signed_with_tsa
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    tsa_ca, tsa_leaf, tsa_key = _chain("MY TSA", leaf_days=365, timestamping=True)
+    other_ca, _other_leaf, _other_key = _chain("OTHER TSA", leaf_days=365, timestamping=True)
+    a_cert, a_key = _asn1(tsa_key, tsa_leaf)
+    stamper = DummyTimeStamper(a_cert, a_key, certs_to_embed=SimpleCertificateStore())
+    folder = tmp_path_factory.mktemp("three_formats")
+    chains = {
+        "current": _chain("PEREZ JUAN", leaf_days=1),
+        "expired": _chain("PEREZ JUAN", leaf_days=-1, leaf_from_days=-2),
+        "future": _chain("PEREZ JUAN", leaf_days=3, leaf_from_days=1),
+    }
+
+    # The premise of every row, checked rather than assumed: the oracle reads the two booleans,
+    # and they are only worth anything if the certificates behind them say the same.
+    for which, after, valid_at_gen_time, valid_when_verified in _SIGNER_TIMES.values():
+        leaf = chains[which][1]
+        for moment, valid in ((now, valid_at_gen_time), (now + after, valid_when_verified)):
+            assert (leaf.not_valid_before_utc <= moment <= leaf.not_valid_after_utc) is valid
+
+    def in_three_formats(which):
+        _ca, leaf, key = chains[which]
+        signer = _simple_signer(key, leaf)
+
+        def pdf(timestamper, kind):
+            out = io.BytesIO()
+            sign_pdf(IncrementalPdfFileWriter(_blank_pdf()),
+                     PdfSignatureMetadata(field_name="Sig1"), signer=signer, output=out,
+                     timestamper=timestamper)
+            path = folder / f"{which}-{kind}.pdf"
+            path.write_bytes(out.getvalue())
+            return path
+
+        stamped = {
+            "pdf": pdf(stamper, "stamped"),
+            "cms": sign_cms_detached(io.BytesIO(DATA), signer=signer, timestamper=stamper),
+            "xml": _signed_with_tsa(leaf, key, tsa_leaf, tsa_key, tsa_ca, now),
+        }
+        forged_pdf = folder / f"{which}-forged.pdf"
+        forged_pdf.write_bytes(_tamper_with_the_pdf_token(stamped["pdf"]))
+        return {
+            "stamped": stamped,
+            "forged": {
+                "pdf": forged_pdf,
+                "cms": _tamper_with_the_token(stamped["cms"]),
+                "xml": _forge_the_token_signature(stamped["xml"]),
+            },
+            "plain": {
+                "pdf": pdf(None, "plain"),
+                "cms": sign_cms_detached(io.BytesIO(DATA), signer=signer),
+                "xml": sign_xml(XML, cert=leaf, signing_time=now, signer=lambda data:
+                                key.sign(data, padding.PKCS1v15(), hashes.SHA256())),
+            },
+        }
+
+    signers = {which: (chain[0], in_three_formats(which)) for which, chain in chains.items()}
+    return now, {"tsa": tsa_ca, "other": other_ca}, signers
+
+
+@pytest.mark.parametrize("stamp", _STAMP_STATES)
+@pytest.mark.parametrize("signer_time", _SIGNER_TIMES)
+@pytest.mark.parametrize("signer_anchors", [True, False],
+                         ids=["signer-anchors", "no-signer-anchors"])
+def test_each_format_gives_the_verdict_its_trust_and_time_state_calls_for(
+        signed_in_three_formats, signer_anchors, signer_time, stamp):
+    """Fifty-six states, three formats each, and every format compared with _expected rather than
+    with the other two: three formats that agree can still all be wrong."""
+    now, tsa_anchors, signers = signed_in_three_formats
+    which, after, _valid_at_gen_time, _valid_when_verified = _SIGNER_TIMES[signer_time]
+    signer_ca, files = signers[which]
+    kind, tsa = _STAMP_STATES[stamp]
+    kwargs = {"at_time": now + after}
+    if signer_anchors:
+        kwargs["trust_roots"] = [signer_ca]
+    if tsa:
+        kwargs["tsa_trust_roots"] = [tsa_anchors[tsa]]
+
+    said = {
+        "pdf": verify_pdf(files[kind]["pdf"], **kwargs)[0].indication,
+        "cms": verify_cms(io.BytesIO(DATA), files[kind]["cms"], **kwargs).indication,
+        "xml": verify_xml(files[kind]["xml"], **kwargs)[0].indication,
+    }
+    assert said == dict.fromkeys(said, _expected(signer_anchors, signer_time, stamp))
 
 
 def test_an_untrusted_stamp_does_not_move_the_moment(tmp_path):

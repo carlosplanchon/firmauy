@@ -739,7 +739,9 @@ a check row:
 `null` unless `--tsa-ca` supplied anchors for the TSA's own chain, which now works for all three
 formats: without anchors the chain is never looked at, and `false` would be the different claim
 that it was looked at and did not reach a trusted root. A consumer that reads `null` as false
-reports a problem nobody went looking for. A broken token holds the indication at `INDETERMINATE`.
+reports a problem nobody went looking for. A broken token holds the indication at `INDETERMINATE`
+with or without `--tsa-ca`, and so does a sound token whose chain does not reach the anchors
+given, since its row failed. A sound token checked without `--tsa-ca` holds nothing back.
 Nothing inside this block is redacted by `--redact`: it names the timestamping authority, not the
 signer.
 

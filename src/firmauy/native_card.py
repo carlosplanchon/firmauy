@@ -77,11 +77,16 @@ def read_signing_certificate(conn) -> "_crypto_x509.Certificate":
 # ── PIN ───────────────────────────────────────────────────────────────────────
 
 def _pin_status(conn):
-    """Query the retry counter without consuming a try (empty VERIFY)."""
+    """Query the retry counter without consuming a try (empty VERIFY).
+
+    Only ``63 Cx`` carries a counter (ISO 7816-4, and what docs/card-protocol.md records for the
+    cédula). Any other ``63 xx`` is returned as text like every unmodeled answer, so
+    check_pin_status refuses it. Reading its low nibble instead let ``63 03`` pass as three tries
+    left, and the PIN went out on an answer that nothing here understood."""
     _, sw1, sw2 = conn.transmit([0x00, 0x20, 0x00, PIN_REF])
     if (sw1, sw2) == (0x90, 0x00):
         return "verified"
-    if sw1 == 0x63:
+    if sw1 == 0x63 and (sw2 & 0xF0) == 0xC0:
         return sw2 & 0x0F           # tries left
     if (sw1, sw2) == (0x69, 0x83):
         return "blocked"

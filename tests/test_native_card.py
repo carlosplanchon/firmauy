@@ -8,6 +8,7 @@ backend without ever touching PKCS#11."""
 
 import asyncio
 import hashlib
+import itertools
 
 import pytest
 from cryptography import x509
@@ -187,7 +188,7 @@ def test_verify_pin_blocked_aborts():
 
 @pytest.mark.parametrize("tries", [1, 0])
 def test_verify_pin_one_try_left_aborts(tries):
-    conn = FakeConn(pin_status=(0x63, tries))
+    conn = FakeConn(pin_status=(0x63, 0xC0 | tries))
     with pytest.raises(PinLastTryError, match="try left") as exc:
         verify_pin(conn, "1234")
     assert type(exc.value) is PinLastTryError
@@ -198,7 +199,7 @@ def test_verify_pin_one_try_left_aborts(tries):
 def test_verify_pin_refuses_a_malformed_pin_as_a_format_error(pin):
     """Its own checks, behind the one every signature goes through first, and the same class:
     a caller should not have to know which layer said no to know what to tell the person."""
-    conn = FakeConn(pin_status=(0x63, 0x03))
+    conn = FakeConn(pin_status=(0x63, 0xC3))
     with pytest.raises(PinFormatError) as exc:
         verify_pin(conn, pin)
     assert type(exc.value) is PinFormatError
@@ -212,7 +213,7 @@ def test_verify_pin_already_verified_is_noop():
 
 
 def test_verify_pin_sends_padded_pin():
-    conn = FakeConn(pin_status=(0x63, 0x03))             # 3 tries left -> proceed
+    conn = FakeConn(pin_status=(0x63, 0xC3))             # 3 tries left -> proceed
     verify_pin(conn, "1234")
     body = list(b"1234") + [0x00] * 8                    # zero-padded to the stored length of 12
     assert conn.log[-1] == [0x00, 0x20, 0x00, 0x11, 0x0C] + body
@@ -221,7 +222,7 @@ def test_verify_pin_sends_padded_pin():
 def test_verify_pin_wrong_reports_tries():
     from firmauy.errors import IncorrectPinError
 
-    conn = FakeConn(pin_status=(0x63, 0x03), verify_sw=(0x63, 0x02))
+    conn = FakeConn(pin_status=(0x63, 0xC3), verify_sw=(0x63, 0xC2))
     with pytest.raises(IncorrectPinError, match="2 tries left") as ei:
         verify_pin(conn, "1234")
     assert ei.value.attempts_remaining == 2              # structured, so a GUI can show the count
@@ -237,11 +238,41 @@ def test_verify_pin_unknown_probe_status_fails_closed():
     assert conn.log == [[0x00, 0x20, 0x00, 0x11]]        # only the probe; no PIN ever transmitted
 
 
+@pytest.mark.parametrize("sw2", [0x00, 0x03, 0x0A, 0x8F], ids=lambda sw2: f"63{sw2:02X}")
+def test_verify_pin_a_63_answer_that_is_not_63_cx_fails_closed(sw2):
+    """Only 63 Cx carries a retry counter. Any other 63 xx used to be read by its low nibble: 63 03
+    passed as three tries left and the PIN went out, and 63 00 was refused as a last try, a count
+    the card never gave. Nothing here models either answer, and both are now refused like any
+    other unmodeled one."""
+    conn = FakeConn(pin_status=(0x63, sw2))
+    with pytest.raises(RuntimeError, match="status probe"):
+        verify_pin(conn, "1234")
+    assert conn.log == [[0x00, 0x20, 0x00, 0x11]]        # only the probe: the PIN never went out
+
+
+def test_the_pin_goes_out_only_after_a_63_cx_counter_of_two_or_more():
+    """Every status word the probe can get back, all 65,536, against the rule the guard exists
+    for: the PIN is transmitted only when the probe reported 63 Cx with x at least 2.
+
+    Small enough to walk, so this is the whole space and not a sample. Walking it is how the case
+    above was found: 224 answers let the PIN out, and 210 of them were not 63 Cx."""
+    for sw1, sw2 in itertools.product(range(256), repeat=2):
+        conn = FakeConn(pin_status=(sw1, sw2))
+        try:
+            verify_pin(conn, "1234")
+        except (PinLockedError, PinLastTryError, RuntimeError):
+            pass                                          # refused, as most answers must be
+        # The probe is 4 bytes. Anything longer is a VERIFY carrying the PIN.
+        sent = any(len(apdu) > 4 for apdu in conn.log)
+        allowed = sw1 == 0x63 and (sw2 & 0xF0) == 0xC0 and (sw2 & 0x0F) >= 2
+        assert sent == allowed, f"probe answered {sw1:02X} {sw2:02X}"
+
+
 PIN_PROBE = [0x00, 0x20, 0x00, 0x11]      # the status-only VERIFY: consumes no try
 
 
 def test_check_pin_status_returns_the_tries_left():
-    conn = FakeConn(pin_status=(0x63, 0x03))
+    conn = FakeConn(pin_status=(0x63, 0xC3))
     assert check_pin_status(conn) == 3
     assert conn.log == [PIN_PROBE]
 
@@ -258,7 +289,7 @@ def _native_session(monkeypatch, conn, **kwargs):
 
 @pytest.mark.parametrize("pin_status, error, match", [
     ((0x69, 0x83), PinLockedError, "blocked"),
-    ((0x63, 0x01), PinLastTryError, "try left"),
+    ((0x63, 0xC1), PinLastTryError, "try left"),
     ((0x67, 0x00), RuntimeError, "status probe"),
 ], ids=["blocked", "last-try", "unknown-counter"])
 def test_native_session_refuses_the_pin_state_before_asking(
@@ -279,7 +310,7 @@ def test_native_session_refuses_the_pin_state_before_asking(
 
 
 def test_native_session_asks_once_and_probes_again_before_sending_the_pin(monkeypatch):
-    conn = FakeConn(pin_status=(0x63, 0x03))
+    conn = FakeConn(pin_status=(0x63, 0xC3))
     asked = []
 
     with _native_session(monkeypatch, conn, pin_provider=lambda: asked.append(1) or "1234"):
@@ -299,7 +330,7 @@ def test_cli_native_refuses_the_last_try_before_reading_the_pin(monkeypatch, tmp
     from firmauy import cli, signing
     from firmauy.cli import app
 
-    conn = FakeConn(pin_status=(0x63, 0x01))
+    conn = FakeConn(pin_status=(0x63, 0xC1))
     monkeypatch.setattr(signing, "open_reader", lambda reader=None: conn)
     monkeypatch.setattr(signing, "select_applet", lambda c: None)
     monkeypatch.setattr(native_card, "read_signing_certificate", lambda c: _make_cert())

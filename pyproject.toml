@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firmauy"
-version = "1.22.1"
+version = "1.22.2"
 authors = [
   { name = "Carlos A. Planchón", email = "carlosplanchon@cognitialabs.com" }
 ]
@@ -30,10 +30,10 @@ classifiers = [
 dependencies = [
     "asn1crypto>=1.5.1",
     "cryptography>=50.0.0",
-    "lxml>=6.1.1",
+    "lxml>=6.2.0",
     "pillow>=10.0.0",
-    "pyhanko[pkcs11]>=0.35.1",
-    "pyhanko-certvalidator>=0.32.0",
+    "pyhanko[pkcs11]>=0.38.2",
+    "pyhanko-certvalidator>=0.33.1",
     "pyscard>=2.3.1",
     "python-pkcs11>=0.9.4",
     "reportlab>=5.0.0",
@@ -43,9 +43,11 @@ dependencies = [
     # certificate in someone else's document can name. 2.8.0 fixes three advisories on that path:
     # GHSA-vxq7-64xx-v4gw (an unbounded chunk-size line held in memory), GHSA-gh4c-6fx4-qh6g (an
     # endless loop inflating a chunked deflate body), GHSA-8988-9cw3-xx77 (an HTTPS proxy's TLS
-    # settings overridden by the destination's). uv.lock pins 2.8.0 already, but a lock binds only
-    # what is installed from this repository: whoever installs the wheel gets what this admits.
-    "urllib3>=2.8.0",
+    # settings overridden by the destination's). 2.8.1 fixes two more there: GHSA-3964-798m-7ccq (a
+    # negative chunk size) and GHSA-8qhf-47q9-4g2j (a multi-member gzip body that repeats data until
+    # memory runs out). uv.lock pins 2.8.1 too, but a lock binds only what is installed from this
+    # repository: whoever installs the wheel gets what this admits.
+    "urllib3>=2.8.1",
 ]
 
 [project.urls]

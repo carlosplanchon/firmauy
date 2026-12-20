@@ -4,6 +4,38 @@ User-facing strings are a public surface: firmauy-desktop translates them by the
 entry that adds, changes or removes one lists it verbatim, with `{placeholders}` where the text is
 filled in at run time.
 
+## 1.22.2
+
+No code changes. Four dependencies are required at the versions that fix security advisories their
+maintainers have published. None of these advisories was in GitHub's advisory database yet, so no
+Dependabot alert or `pip-audit` run reported them.
+
+- `pyhanko` is required at 0.38.2 or later; it was 0.35.1. One advisory bears on what `verify`
+  answers about a PDF. `verify` requires a signature to cover the whole file, and pyhanko could
+  report a signature as covering it when it did not, so a file with bytes outside the signature
+  could come back `VALID` instead of `INDETERMINATE` (GHSA-639c-rx63-qgmx). Three are denial of
+  service on a crafted PDF (GHSA-645q-4pcj-hw38, GHSA-jwpv-5xfq-39jq, GHSA-w7fh-vvfp-fggg).
+  GHSA-2gpw-4g6f-fwm2 hides a change from DocMDP validation, which `verify` does not rely on: a
+  revision added after the signature already makes it answer `INDETERMINATE`.
+- `pyhanko-certvalidator` is required at 0.33.1 or later; it was 0.32.0. When revocation is
+  checked (`--check-revocation`), an OCSP response with a forged responder could pass a revoked
+  certificate as good (GHSA-39j8-2236-p86v), and a crafted chain could make path validation take
+  quadratic time (GHSA-cmqx-pgqj-365f). Its blind SSRF in the built-in fetchers
+  (GHSA-xwjg-jj2x-8xp3, which names pyhanko too) does not reach firmauy: every fetch goes through
+  `outbound.py`, which checks each destination first.
+- `urllib3` is required at 2.8.1 or later; it was 2.8.0. Two of its advisories are on the streaming
+  read that `outbound.py` uses for the TSA response and the revocation fetches: a negative chunk
+  size (GHSA-3964-798m-7ccq) and a multi-member gzip body that repeats data until memory runs out
+  (GHSA-8qhf-47q9-4g2j). The other two need urllib3 to follow a redirect itself, which firmauy
+  never lets it do (GHSA-rhw4-jf8v-p749), or brotlicffi, which firmauy does not install
+  (GHSA-c576-wqhc-7pm8).
+- `lxml` is required at 6.2.0 or later; it was 6.1.1. None of its three advisories reaches
+  firmauy, which parses with `load_dtd=False` and uses no XPath, XSLT, `iterparse`,
+  `XMLPullParser` or `xmlfile()` (GHSA-p8vp-2pg3-qf7w, GHSA-27mw-m39x-fm32, GHSA-23p9-v872-36p9).
+  The floor rises anyway, as cryptography's did in 1.14.3, so that an install of firmauy does not
+  keep a version that has them.
+- The lock moves urllib3 to 2.8.1. It already held the other three at or above their new floors.
+
 ## 1.22.1
 
 Documentation only; no code changes. The DeepWiki badge in the README is now drawn by Shields.io,

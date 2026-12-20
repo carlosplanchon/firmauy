@@ -1,0 +1,283 @@
+# Copyright 2026 Carlos Andrés Planchón Prestes
+# Licensed under the Apache License, Version 2.0
+
+"""The contracts of the readers that parse what a card sends, each clause held by a test.
+
+ber_length, _tlv_value, parse_bio, _fci_file_size and transmit_collect read bytes that came from
+outside, and each docstring states what the function promises on any such input: when it hands a
+value back, which value, when it refuses, and that it ends. A model of these functions in a proof
+assistant is worth exactly as much as the statements it proves, so the statements come first,
+held here against the code as it runs.
+
+Two kinds of clause, and both are needed. Safety says what never happens: no position outside the
+buffer, no loop without end, no exception on byte values. A reader that refuses everything
+satisfies every safety clause. So each reader also has a functional clause, a round trip: write a
+value the way the format says, read it back, get the same value. A reader that refuses everything
+fails that one, and so does one that reads the wrong bytes.
+
+No card and no PC/SC: the functions are pure, or take a connection that is faked here.
+"""
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from firmauy.card_reader import (
+    _MAX_RESPONSE_BYTES,
+    _fci_file_size,
+    _tlv_value,
+    ber_length,
+    parse_bio,
+    transmit_collect,
+)
+
+
+def _length_fields(length: int):
+    """Every length field ber_length has to read as ``length``: the short form when it fits, and
+    the long form in as many bytes as the length needs or more, up to the 126 that FE announces."""
+    fewest = max(1, (length.bit_length() + 7) // 8)
+    long_form = st.integers(fewest, 126).map(
+        lambda n: bytes([0x80 | n]) + length.to_bytes(n, "big"))
+    if length < 0x80:
+        return st.one_of(st.just(bytes([length])), long_form)
+    return long_form
+
+
+_LENGTHS = st.one_of(st.integers(0, 0xFFFF), st.integers(0, 256 ** 126 - 1))
+
+
+# --- ber_length -------------------------------------------------------------------
+
+@given(length=_LENGTHS, prefix=st.binary(max_size=8), suffix=st.binary(max_size=8),
+       data=st.data())
+def test_ber_length_reads_back_every_length_written_in_any_form_it_accepts(
+        length, prefix, suffix, data):
+    field = data.draw(_length_fields(length))
+    buf = prefix + field + suffix
+
+    assert ber_length(buf, len(prefix)) == (length, len(prefix) + len(field))
+
+
+def test_ber_length_answers_each_first_byte_as_x690_says():
+    """All 256 first bytes, each followed by every amount of data from none to more than any long
+    form needs. The rule is X.690's: 00..7F is the length itself, 80 is the indefinite form, FF
+    is reserved, and 81..FE announce that many length bytes, which have to be there."""
+    tail = bytes(range(1, 128))
+    for first in range(256):
+        for available in range(len(tail) + 1):
+            buf = bytes([0x30, first]) + tail[:available]
+            got = ber_length(buf, 1)
+            n = first & 0x7F
+            if first < 0x80:
+                assert got == (first, 2), f"{first:02X}"
+            elif first in (0x80, 0xFF) or available < n:
+                assert got is None, f"{first:02X} with {available} bytes after it"
+            else:
+                want = (int.from_bytes(tail[:n], "big"), 2 + n)
+                assert got == want, f"{first:02X} with {available} bytes after it"
+
+
+@given(buf=st.binary(max_size=300), i=st.integers(-400, 400))
+def test_ber_length_never_points_outside_the_buffer(buf, i):
+    """Any bytes and any index, negative ones included: Python reads b[-1] from the end, and a
+    model in a proof assistant with natural-number indices would never see that case at all."""
+    got = ber_length(buf, i)
+
+    assert got is None or (got[0] >= 0 and 0 <= i < got[1] <= len(buf))
+
+
+# --- _tlv_value -------------------------------------------------------------------
+
+@given(tag0=st.integers(0, 255), tag1=st.integers(0, 255), value=st.binary(max_size=300),
+       after=st.binary(max_size=20), data=st.data())
+def test_tlv_value_reads_back_the_value_it_was_given(tag0, tag1, value, after, data):
+    tlv = bytes([tag0, tag1]) + data.draw(_length_fields(len(value))) + value + after
+
+    assert _tlv_value(tlv, tag0, tag1) == value
+    assert _tlv_value(list(tlv), tag0, tag1) == value, "a card hands back a list of ints"
+
+
+@given(buf=st.binary(max_size=300), tag0=st.integers(0, 255), tag1=st.integers(0, 255))
+def test_tlv_value_hands_back_only_the_declared_bytes_inside_the_buffer(buf, tag0, tag1):
+    got = _tlv_value(buf, tag0, tag1)
+    if got is None:
+        return
+    length, start = ber_length(buf, 2)
+
+    assert buf[:2] == bytes([tag0, tag1])
+    assert len(got) == length and start + length <= len(buf)
+    assert got == buf[start:start + length]
+
+
+@given(value=st.binary(min_size=1, max_size=300), cut=st.integers(1, 300), data=st.data())
+def test_tlv_value_refuses_a_value_cut_short_and_a_foreign_tag(value, cut, data):
+    tlv = b"\x5f\x2e" + data.draw(_length_fields(len(value))) + value
+
+    assert _tlv_value(tlv[:len(tlv) - min(cut, len(value))], 0x5F, 0x2E) is None
+    assert _tlv_value(tlv, 0x5F, 0x2F) is None
+    assert _tlv_value(tlv, 0x7F, 0x2E) is None
+
+
+# --- parse_bio --------------------------------------------------------------------
+
+_BIO_VALUES = st.one_of(
+    st.binary(max_size=255),
+    st.text(max_size=60).map(lambda text: text.encode("utf-8")).filter(lambda v: len(v) <= 255),
+)
+
+
+def _shown(tag: int, value: bytes) -> str:
+    """How the docstring says a value comes back: tag 08 as hex digits, the rest as UTF-8 text or
+    as hex when it is not UTF-8."""
+    if tag == 0x08:
+        return value.hex()
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        return value.hex()
+
+
+@st.composite
+def _bio_ends(draw):
+    """What may follow the last field without being one: nothing, fewer than three bytes, a field
+    that does not start with 1F, or a field whose value is cut short."""
+    kind = draw(st.sampled_from(["nothing", "short", "not 1F", "cut short"]))
+    if kind == "nothing":
+        return []
+    if kind == "short":
+        return list(draw(st.binary(min_size=1, max_size=2)))
+    if kind == "not 1F":
+        return [draw(st.integers(0, 255).filter(lambda b: b != 0x1F))] + list(
+            draw(st.binary(max_size=10)))
+    length = draw(st.integers(1, 255))
+    return [0x1F, draw(st.integers(0, 255)), length] + list(
+        draw(st.binary(max_size=length - 1)))
+
+
+@given(fields=st.lists(st.tuples(st.integers(0, 255), _BIO_VALUES), max_size=8), end=_bio_ends())
+def test_parse_bio_reads_back_the_fields_it_was_given(fields, end):
+    data, want = [], {}
+    for tag, value in fields:
+        data += [0x1F, tag, len(value)] + list(value)
+        if value:
+            want[tag] = _shown(tag, value)
+
+    assert parse_bio(data + end) == want
+
+
+@given(data=st.binary(max_size=600))
+def test_parse_bio_always_returns_text_for_any_bytes(data):
+    got = parse_bio(list(data))
+
+    assert isinstance(got, dict) and all(isinstance(v, str) for v in got.values())
+
+
+# --- _fci_file_size ---------------------------------------------------------------
+
+# 6F is left out: data that starts with it is taken for the FCI template, by contract.
+_OTHER_TAGS = st.integers(0, 255).filter(lambda t: t not in (0x6F, 0x80, 0x81))
+
+
+@st.composite
+def _sub_tlv(draw, tags, values):
+    value = draw(values)
+    return bytes([draw(tags)]) + draw(_length_fields(len(value))) + value
+
+
+@given(size=st.integers(0, 2 ** 32 - 1), data=st.data())
+def test_fci_file_size_reads_back_the_size_it_was_given(size, data):
+    """The size behind any sub-TLVs that come first, including empty 80 and 81, which do not
+    count, and behind values that themselves look like a size tag. With and without the 6F
+    template around them."""
+    before = data.draw(st.lists(st.one_of(
+        _sub_tlv(_OTHER_TAGS, st.binary(max_size=40)),
+        _sub_tlv(_OTHER_TAGS, st.just(b"\x81\x02\xff\xff")),
+        _sub_tlv(st.sampled_from([0x80, 0x81]), st.just(b"")),
+    ), max_size=4))
+    width = data.draw(st.integers(max(1, (size.bit_length() + 7) // 8), 6))
+    size_tlv = (bytes([data.draw(st.sampled_from([0x80, 0x81]))])
+                + data.draw(_length_fields(width)) + size.to_bytes(width, "big"))
+    body = b"".join(before) + size_tlv + data.draw(st.binary(max_size=20))
+    if data.draw(st.booleans()):
+        body = b"\x6f" + data.draw(_length_fields(len(body))) + body
+
+    assert _fci_file_size(list(body)) == size
+
+
+@given(data=st.binary(max_size=300))
+def test_fci_file_size_returns_a_size_or_refuses_for_any_bytes(data):
+    try:
+        got = _fci_file_size(list(data))
+    except RuntimeError:
+        return
+    assert isinstance(got, int) and got >= 0
+
+
+# --- transmit_collect -------------------------------------------------------------
+
+_APDU = [0x00, 0xB0, 0x00, 0x00, 0xF8]
+_GET_RESPONSE = [0x00, 0xC0, 0x00, 0x00]
+
+
+class _ScriptedCard:
+    """Answers from a script of ``(data, sw1, sw2)`` and keeps every APDU it was sent. Past the
+    end of the script it says "one more byte" forever, the worst a card can do."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.sent = []
+
+    def transmit(self, apdu):
+        self.sent.append(list(apdu))
+        assert len(self.sent) <= _MAX_RESPONSE_BYTES + 10, "transmit_collect would not stop"
+        if self.answers:
+            return self.answers.pop(0)
+        return [0xAA], 0x61, 0x01
+
+
+@given(response=st.binary(max_size=_MAX_RESPONSE_BYTES), data=st.data())
+def test_transmit_collect_reads_back_a_response_however_the_card_splits_it(response, data):
+    first = data.draw(st.integers(0, len(response)))
+    cuts = sorted(data.draw(st.sets(st.integers(first + 1, max(first + 1, len(response) - 1)),
+                                    max_size=20))) if len(response) - first >= 2 else []
+    bounds = [first] + [c for c in cuts if c < len(response)] + [len(response)]
+    chunks = [response[:first]] + [response[a:b] for a, b in zip(bounds, bounds[1:]) if b > a]
+    sw1 = data.draw(st.integers(0, 255).filter(lambda b: b != 0x61))
+    sw2 = data.draw(st.integers(0, 255))
+    announced = [data.draw(st.integers(0, 255)) for _ in chunks[1:]]
+    answers = [(list(chunk), 0x61, more) for chunk, more in zip(chunks, announced)]
+    answers.append((list(chunks[-1]), sw1, sw2))
+    card = _ScriptedCard(answers)
+
+    assert transmit_collect(card, _APDU) == (list(response), sw1, sw2)
+    assert card.sent == [_APDU] + [_GET_RESPONSE + [more] for more in announced]
+    assert not card.answers, "it stopped before the card's last answer"
+
+
+@given(first=st.integers(0, _MAX_RESPONSE_BYTES + 1000), step=st.integers(1, 300))
+def test_transmit_collect_stops_after_exactly_as_many_get_responses_as_the_limit_allows(
+        first, step):
+    """A chain that never ends, ``step`` bytes at a time after a first answer of ``first``. The
+    count is exact, so the bound in the docstring is reached and not merely respected: the first
+    GET RESPONSE that takes the response past the limit is the last one sent."""
+    card = _ScriptedCard([([0xAA] * first, 0x61, 0x00)] + [([0xAA] * step, 0x61, 0x00)] * 5000)
+
+    with pytest.raises(RuntimeError, match="exceeded"):
+        transmit_collect(card, _APDU)
+    get_responses = len(card.sent) - 1
+    assert get_responses == max(1, (_MAX_RESPONSE_BYTES - first) // step + 1)
+    assert get_responses <= _MAX_RESPONSE_BYTES + 1
+
+
+@given(script=st.lists(st.tuples(st.integers(0, 40), st.integers(0, 255), st.integers(0, 255)),
+                       max_size=30))
+def test_transmit_collect_ends_whatever_the_card_answers(script):
+    """Any sequence of answers, then "one more byte" forever: it returns or refuses, and never
+    sends more GET RESPONSE commands than the limit allows."""
+    card = _ScriptedCard([([0xAA] * n, sw1, sw2) for n, sw1, sw2 in script])
+
+    try:
+        transmit_collect(card, _APDU)
+    except RuntimeError:
+        pass
+    assert len(card.sent) - 1 <= _MAX_RESPONSE_BYTES + 1

@@ -67,7 +67,13 @@ def transmit_collect(conn, apdu) -> tuple:
     Returns ``(data, sw1, sw2)`` with all response chunks concatenated: loops while the card
     announces more data, as a T=0 stack may deliver a long response in chunks. Raises rather than
     loop without end: when a GET RESPONSE brings no data while more is announced, and when the
-    response grows past ``_MAX_RESPONSE_BYTES``."""
+    response grows past ``_MAX_RESPONSE_BYTES``.
+
+    So it ends whatever the card answers, as long as each transmit returns: every GET RESPONSE
+    that keeps the chain going brings at least one byte, and the bytes are capped. That allows at
+    most ``_MAX_RESPONSE_BYTES + 1`` of them, all of them only when the first answer brought no
+    data. And a response of up to ``_MAX_RESPONSE_BYTES`` comes back whole and in order with the
+    last status word, however the card splits it, as long as no chunk after the first is empty."""
     data, sw1, sw2 = conn.transmit(list(apdu))
     buf = list(data)
     while sw1 == 0x61:
@@ -95,7 +101,13 @@ def _fci_file_size(fci: list) -> int:
     """File size from the SELECT response: sub-TLV 80 or 81 inside the FCI template (6F).
 
     The sub-TLVs are walked structurally rather than byte-scanned, so an 81 02 pair occurring
-    inside another sub-TLV's value cannot be mistaken for the size tag."""
+    inside another sub-TLV's value cannot be mistaken for the size tag.
+
+    It returns the big-endian value of the first 80 or 81 that is not empty, and raises
+    RuntimeError when the walk reaches the end, or a sub-TLV that is malformed or runs past the
+    buffer, without finding one. The walk always ends, since each step moves past at least a tag
+    and a length byte. Data that starts with 6F and a readable length is unwrapped by that length,
+    cut to the bytes present when it claims more. Anything else is walked as it is."""
     b = bytes(fci)
     body = b
     if b[:1] == b"\x6f":
@@ -158,16 +170,20 @@ def read_file(conn, fid: int) -> list:
 def ber_length(b: bytes, i: int) -> Optional[tuple]:
     """Decode the BER length starting at ``b[i]``. Returns ``(length, value_start)`` or None.
 
-    Handles the short form and the long form (81..87). Returns None for the indefinite form (80)
-    and for a truncated length field, so callers can reject malformed data. Shared with
-    ``native_card`` (certificate EF trimming) so there is a single length decoder."""
-    if i >= len(b):
+    The short form (00..7F) and the long form (81..FE) decode to the length they encode, minimal
+    or not, and ``value_start`` is the index just past the length field. None for an index outside
+    the buffer, for the indefinite form (80), for FF, which X.690 8.1.3.5 reserves, and for a long
+    form cut short by the end of the buffer, so callers can reject malformed data. Whenever it
+    returns, ``i < value_start <= len(b)``. It does not check that ``length`` bytes follow. That is
+    the caller's to check, against the buffer it holds. Shared with ``native_card`` (certificate
+    EF trimming) so there is a single length decoder."""
+    if not 0 <= i < len(b):
         return None
     first = b[i]
     if first < 0x80:
         return first, i + 1
     n = first & 0x7F
-    if n == 0 or len(b) < i + 1 + n:
+    if n in (0, 0x7F) or len(b) < i + 1 + n:
         return None
     return int.from_bytes(b[i + 1:i + 1 + n], "big"), i + 1 + n
 
@@ -177,7 +193,9 @@ def _tlv_value(data, tag0: int, tag1: int) -> Optional[bytes]:
 
     Returns None when the tag does not match, the length field is malformed, or the declared
     length runs past the buffer, so callers can tell a well-formed TLV from truncated or foreign
-    data and fall back accordingly."""
+    data and fall back accordingly. Otherwise it returns exactly the declared bytes, whatever
+    follows them, so a value written as the two tag bytes, any length field ber_length accepts and
+    the value reads back unchanged. ``data`` holds byte values (0..255), as a card returns them."""
     b = bytes(data)
     if len(b) < 3 or b[0] != tag0 or b[1] != tag1:
         return None
@@ -191,7 +209,14 @@ def _tlv_value(data, tag0: int, tag1: int) -> Optional[bytes]:
 
 
 def parse_bio(data: list) -> dict:
-    """Parse 1F-prefixed TLV biographical data (file 7002)."""
+    """Parse 1F-prefixed TLV biographical data (file 7002).
+
+    Each field is 1F, a tag byte, a one-byte length (not BER) and the value. Parsing stops at the
+    first field that does not start with 1F or whose length runs past the buffer, and keeps what
+    came before it. An empty value is skipped, and when a tag repeats, its last non-empty value
+    wins. Tag 08 is packed BCD and comes back as its hex digits. Any other value comes back as
+    UTF-8 text, or as hex when it is not UTF-8. ``data`` holds byte values (0..255), and on such
+    input it always returns."""
     fields, i = {}, 0
     while i + 2 < len(data):
         if data[i] != 0x1F:

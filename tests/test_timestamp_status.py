@@ -15,6 +15,7 @@ TSA are involved.
 
 import datetime
 import io
+import itertools
 from pathlib import Path
 
 from asn1crypto import keys as asn1keys
@@ -775,6 +776,36 @@ def test_an_untrusted_stamp_does_not_move_the_moment(tmp_path):
     chain = [c for c in result.checks if c.name == "certificate chain to trusted root"][0]
     assert chain.ok is False, "an untrusted genTime was allowed to rescue an expired certificate"
     assert "trusted genTime" not in chain.detail
+
+
+def test_only_an_intact_valid_and_trusted_token_moves_the_moment(monkeypatch):
+    """The decision behind invariant 4, over its whole domain. evaluate_timestamp hands back the
+    moment the signer's certificate is judged at (the verifiers take ``trusted_time or at``), and
+    that moment is the genTime only when validating the token reported no error and the token came
+    back intact, valid and trusted, where trusted means True and not None.
+
+    Four inputs make 24 combinations, so the table is walked and not sampled, with and without TSA
+    anchors and at two genTimes. Some combinations never come out of validate_timestamp_token, such
+    as an error beside an intact token, and they are walked anyway, so the decision does not lean
+    on that. Only validate_timestamp_token is stubbed, and the decision under test is the code after
+    it. This holds the decision alone. Whether each verifier applies it is a separate question, and
+    C4 was a failure of that one."""
+    from firmauy import verify_common
+
+    gen_times = [datetime.datetime(1999, 12, 31, 23, 59, 59, tzinfo=datetime.timezone.utc),
+                 datetime.datetime(2036, 9, 4, tzinfo=datetime.timezone.utc)]
+    for intact, valid, trusted, error, anchors, gen_time in itertools.product(
+            [False, True], [False, True], [True, False, None],
+            [None, "TSA validation error: stubbed"], [None, ["anchor"]], gen_times):
+        answer = (intact, valid, trusted, None, error)
+        monkeypatch.setattr(verify_common, "validate_timestamp_token",
+                            lambda *args, _answer=answer, **kwargs: _answer)
+        _info, _check, trusted_time = verify_common.evaluate_timestamp(
+            object(), gen_time, b"", present_name="present", trusted_name="trusted",
+            tsa_trust_roots=anchors)
+        moves = error is None and intact and valid and trusted is True
+        assert trusted_time == (gen_time if moves else None), (
+            f"intact={intact} valid={valid} trusted={trusted} error={error!r} anchors={anchors}")
 
 
 def test_a_stamp_from_an_expired_responder_is_still_not_trusted_under_the_wrong_root(tmp_path):

@@ -55,11 +55,11 @@ def get_pin(source: PinSource, env_var: Optional[str], fd: Optional[int]) -> str
     else:
         raise AssertionError(f"Unhandled PinSource: {source}")
 
-    # An empty PIN is always a mistake (no input / EOF); refuse it before opening the token,
-    # since attempting it would still count toward the card's retry limit.
+    # An empty PIN is always a mistake (no input, or EOF). Refuse it before it is sent: attempting
+    # it would still count toward the card's retry limit.
     if not pin:
         raise RuntimeError(
-            "Empty PIN received; aborting before contacting the card "
+            "Empty PIN received. Aborting before sending it to the card "
             "(an empty PIN would still count toward its retry limit)."
         )
     return pin

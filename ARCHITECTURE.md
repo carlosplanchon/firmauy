@@ -83,8 +83,8 @@ limited retries, so the session is arranged to make that as unlikely as possible
 3. Only then is the PIN resolved: a direct `pin` string, or a lazy `pin_provider()` callback
    invoked at this exact point. The CLI wraps its whole `--pin-source` handling in one provider.
    A GUI can open its PIN dialog here, knowing the card is ready.
-4. A PIN that is empty, not all digits, or not 4 to 8 digits long is refused before touching the
-   card. On the native path, `verify_pin` probes the retry counter again right before the PIN is
+4. A PIN that is empty, not all digits, or not 4 to 8 digits long is refused before it is sent to
+   the card. On the native path, `verify_pin` probes the retry counter again right before the PIN is
    sent, so it refuses to spend the last try even when called on its own. On PKCS#11 the refusal of
    step 2 depends on the module reporting the PIN flags. OpenSC reports them for the cédula.
 

@@ -18,7 +18,9 @@ refuses everything fails that one, and so does one that reads the wrong bytes. B
 only hands a reader data written the way the format says, so a reader that never refuses passes
 it too, and the safety clauses with it. So each refusal the contract promises has a test of its
 own, which hands the reader exactly the data it has to refuse: an FCI with no size in it, a length
-that cannot be read, a value cut short, a response past the limit.
+that cannot be read, a value cut short, a response past the limit. Where a clause turns on a
+length, both sides of the boundary are tested, what just fits and what is one byte off, since
+random data almost never lands on it.
 
 No card and no PC/SC: the functions are pure, or take a connection that is faked here.
 """
@@ -161,21 +163,24 @@ def _shown(tag: int, value: bytes) -> str:
 
 @st.composite
 def _bio_ends(draw):
-    """What may follow the last field without being one: nothing, fewer than three bytes, a field
-    that does not start with 1F but is whole otherwise, so that only the 1F tells it apart, or a
-    field whose value is cut short."""
+    """What may follow the last field without being one: nothing, fewer than three bytes, such as a
+    1F and a tag with no length after them, a field that does not start with 1F but is whole
+    otherwise, so that only the 1F tells it apart, or a field whose value is cut short, by one byte
+    or more."""
     kind = draw(st.sampled_from(["nothing", "short", "not 1F", "cut short"]))
     if kind == "nothing":
         return []
     if kind == "short":
-        return list(draw(st.binary(min_size=1, max_size=2)))
+        return list(draw(st.one_of(st.binary(min_size=1, max_size=2),
+                                   st.integers(0, 255).map(lambda tag: bytes([0x1F, tag])))))
     if kind == "not 1F":
         value = draw(st.binary(min_size=1, max_size=10))
         return [draw(st.integers(0, 255).filter(lambda b: b != 0x1F)), draw(st.integers(0, 255)),
                 len(value)] + list(value)
     length = draw(st.integers(1, 255))
     return [0x1F, draw(st.integers(0, 255)), length] + list(
-        draw(st.binary(max_size=length - 1)))
+        draw(st.one_of(st.binary(min_size=length - 1, max_size=length - 1),
+                       st.binary(max_size=length - 1))))
 
 
 @given(fields=st.lists(st.tuples(st.integers(0, 255), _BIO_VALUES), max_size=8), end=_bio_ends())
@@ -194,6 +199,13 @@ def test_parse_bio_always_returns_text_for_any_bytes(data):
     got = parse_bio(list(data))
 
     assert isinstance(got, dict) and all(isinstance(v, str) for v in got.values())
+
+
+def test_parse_bio_stops_at_a_field_header_cut_short():
+    """1F and a tag with no length after them, at the end of the data: the one place where reading
+    a length would go past the end. It stops there and keeps the fields before it."""
+    assert parse_bio([0x1F, 0x01, 0x01, 0x41, 0x1F, 0x02]) == {0x01: "A"}
+    assert parse_bio([0x1F, 0x02]) == {}
 
 
 # --- _fci_file_size ---------------------------------------------------------------
@@ -280,10 +292,13 @@ def test_fci_file_size_stops_at_a_sub_tlv_it_cannot_read(data):
 @given(data=st.data())
 def test_fci_file_size_reads_only_as_far_as_the_template_goes(data):
     """Data that starts with 6F and a readable length is the template, and the walk ends where the
-    template does: a size after it is not part of the FCI, and is not read."""
+    template does. A size after it is not part of the FCI, nor is one the template's end cuts
+    short, even when the bytes it lacks follow the template."""
     inside = b"".join(data.draw(_NO_SIZE_SUB_TLVS))
-    after = bytes([data.draw(st.sampled_from([0x80, 0x81])), 0x01, data.draw(st.integers(0, 255))])
-    fci = b"\x6f" + data.draw(_length_fields(len(inside))) + inside + after
+    size_tlv = bytes([data.draw(st.sampled_from([0x80, 0x81])), 0x01,
+                      data.draw(st.integers(0, 255))])
+    in_template = data.draw(st.integers(0, len(size_tlv) - 1))
+    fci = b"\x6f" + data.draw(_length_fields(len(inside) + in_template)) + inside + size_tlv
 
     with pytest.raises(RuntimeError, match="not found"):
         _fci_file_size(list(fci))
@@ -314,12 +329,17 @@ _WHOLE_TLV_NOT_A_SEQUENCE = st.tuples(
     st.integers(0, 255).filter(lambda tag: tag != 0x30), st.binary(max_size=300),
 ).flatmap(lambda t: _length_fields(len(t[1])).map(lambda field: bytes([t[0]]) + field + t[1]))
 
+# A SEQUENCE missing its last byte or few: only its length tells it apart from a whole one.
+_SEQUENCE_CUT_SHORT = st.tuples(st.binary(max_size=300), st.integers(1, 3)).flatmap(
+    lambda t: _length_fields(len(t[0]) + t[1]).map(lambda field: b"\x30" + field + t[0]))
+
 
 @given(buf=st.one_of(st.binary(max_size=300), st.binary(max_size=300).map(lambda b: b"\x30" + b),
                      _UNREADABLE_LENGTHS.map(lambda field: b"\x30" + field),
-                     _WHOLE_TLV_NOT_A_SEQUENCE))
+                     _WHOLE_TLV_NOT_A_SEQUENCE, _SEQUENCE_CUT_SHORT))
 def test_der_total_length_returns_the_total_only_when_the_whole_sequence_is_there(buf):
-    """Any bytes, whole TLVs under another tag among them. The total when they start with a
+    """Any bytes, whole TLVs under another tag and sequences a few bytes short among them. The
+    total when they start with a
     SEQUENCE whose length ber_length reads and whose content is all there, and a refusal otherwise.
     Until it checked the last of these, it returned a total past the end of the buffer, and a
     slice then cut the certificate short without a word."""
@@ -391,6 +411,21 @@ def test_transmit_collect_refuses_a_response_past_the_limit_however_the_card_spl
 
     with pytest.raises(RuntimeError, match="exceeded"):
         transmit_collect(card, _APDU)
+
+
+def test_transmit_collect_takes_the_limit_whole_in_one_answer_and_not_a_byte_more():
+    """The first answer has a limit check of its own, whose boundary the tests around this one
+    reach only by chance. Exactly the limit in one answer comes back, and one byte more is refused
+    before any GET RESPONSE."""
+    whole = [0xAA] * _MAX_RESPONSE_BYTES
+    card = _ScriptedCard([(whole, 0x90, 0x00)])
+    assert transmit_collect(card, _APDU) == (whole, 0x90, 0x00)
+    assert card.sent == [_APDU]
+
+    card = _ScriptedCard([(whole + [0xAA], 0x61, 0x00)])
+    with pytest.raises(RuntimeError, match="exceeded"):
+        transmit_collect(card, _APDU)
+    assert card.sent == [_APDU]
 
 
 @given(first=st.integers(0, _MAX_RESPONSE_BYTES + 1000), step=st.integers(1, 300))

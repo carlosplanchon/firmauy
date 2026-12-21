@@ -10,11 +10,15 @@ refuses, and that it ends. A model of these functions in a proof
 assistant is worth exactly as much as the statements it proves, so the statements come first,
 held here against the code as it runs.
 
-Two kinds of clause, and both are needed. Safety says what never happens: no position outside the
-buffer, no loop without end, no exception on byte values. A reader that refuses everything
-satisfies every safety clause. So each reader also has a functional clause, a round trip: write a
-value the way the format says, read it back, get the same value. A reader that refuses everything
-fails that one, and so does one that reads the wrong bytes.
+Three kinds of clause, and all three are needed. Safety says what never happens: no position
+outside the buffer, no loop without end, no exception on byte values. A reader that refuses
+everything satisfies every safety clause. So each reader also has a functional clause, a round
+trip: write a value the way the format says, read it back, get the same value. A reader that
+refuses everything fails that one, and so does one that reads the wrong bytes. But a round trip
+only hands a reader data written the way the format says, so a reader that never refuses passes
+it too, and the safety clauses with it. So each refusal the contract promises has a test of its
+own, which hands the reader exactly the data it has to refuse: an FCI with no size in it, a length
+that cannot be read, a value cut short, a response past the limit.
 
 No card and no PC/SC: the functions are pure, or take a connection that is faked here.
 """
@@ -46,6 +50,15 @@ def _length_fields(length: int):
 
 
 _LENGTHS = st.one_of(st.integers(0, 0xFFFF), st.integers(0, 256 ** 126 - 1))
+
+# Length fields ber_length refuses, as they would end a buffer: the indefinite form 80 and the
+# reserved FF with any bytes after them, and a long form cut short by the end.
+_UNREADABLE_LENGTHS = st.one_of(
+    st.tuples(st.sampled_from([0x80, 0xFF]), st.binary(max_size=20)).map(
+        lambda t: bytes([t[0]]) + t[1]),
+    st.integers(1, 126).flatmap(
+        lambda n: st.binary(max_size=n - 1).map(lambda rest: bytes([0x80 | n]) + rest)),
+)
 
 
 # --- ber_length -------------------------------------------------------------------
@@ -120,6 +133,13 @@ def test_tlv_value_refuses_a_value_cut_short_and_a_foreign_tag(value, cut, data)
     assert _tlv_value(tlv, 0x7F, 0x2E) is None
 
 
+@given(tag0=st.integers(0, 255), tag1=st.integers(0, 255), field=_UNREADABLE_LENGTHS)
+def test_tlv_value_refuses_a_length_it_cannot_read(tag0, tag1, field):
+    """None, and not an empty value, which a TLV can hold: callers fall back to the raw data only
+    on None, as parse_mrz does."""
+    assert _tlv_value(bytes([tag0, tag1]) + field, tag0, tag1) is None
+
+
 # --- parse_bio --------------------------------------------------------------------
 
 _BIO_VALUES = st.one_of(
@@ -142,15 +162,17 @@ def _shown(tag: int, value: bytes) -> str:
 @st.composite
 def _bio_ends(draw):
     """What may follow the last field without being one: nothing, fewer than three bytes, a field
-    that does not start with 1F, or a field whose value is cut short."""
+    that does not start with 1F but is whole otherwise, so that only the 1F tells it apart, or a
+    field whose value is cut short."""
     kind = draw(st.sampled_from(["nothing", "short", "not 1F", "cut short"]))
     if kind == "nothing":
         return []
     if kind == "short":
         return list(draw(st.binary(min_size=1, max_size=2)))
     if kind == "not 1F":
-        return [draw(st.integers(0, 255).filter(lambda b: b != 0x1F))] + list(
-            draw(st.binary(max_size=10)))
+        value = draw(st.binary(min_size=1, max_size=10))
+        return [draw(st.integers(0, 255).filter(lambda b: b != 0x1F)), draw(st.integers(0, 255)),
+                len(value)] + list(value)
     length = draw(st.integers(1, 255))
     return [0x1F, draw(st.integers(0, 255)), length] + list(
         draw(st.binary(max_size=length - 1)))
@@ -186,24 +208,85 @@ def _sub_tlv(draw, tags, values):
     return bytes([draw(tags)]) + draw(_length_fields(len(value))) + value
 
 
+# Sub-TLVs with no size among them: other tags, a value that looks like a size tag, and empty 80
+# and 81, which do not count.
+_NO_SIZE_SUB_TLVS = st.lists(st.one_of(
+    _sub_tlv(_OTHER_TAGS, st.binary(max_size=40)),
+    _sub_tlv(_OTHER_TAGS, st.just(b"\x81\x02\xff\xff")),
+    _sub_tlv(st.sampled_from([0x80, 0x81]), st.just(b"")),
+), max_size=4)
+
+
 @given(size=st.integers(0, 2 ** 32 - 1), data=st.data())
 def test_fci_file_size_reads_back_the_size_it_was_given(size, data):
     """The size behind any sub-TLVs that come first, including empty 80 and 81, which do not
     count, and behind values that themselves look like a size tag. With and without the 6F
-    template around them."""
-    before = data.draw(st.lists(st.one_of(
-        _sub_tlv(_OTHER_TAGS, st.binary(max_size=40)),
-        _sub_tlv(_OTHER_TAGS, st.just(b"\x81\x02\xff\xff")),
-        _sub_tlv(st.sampled_from([0x80, 0x81]), st.just(b"")),
-    ), max_size=4))
+    template around them, and with a template that claims more bytes than follow it, which is
+    read as far as the bytes go."""
+    before = data.draw(_NO_SIZE_SUB_TLVS)
     width = data.draw(st.integers(max(1, (size.bit_length() + 7) // 8), 6))
     size_tlv = (bytes([data.draw(st.sampled_from([0x80, 0x81]))])
                 + data.draw(_length_fields(width)) + size.to_bytes(width, "big"))
     body = b"".join(before) + size_tlv + data.draw(st.binary(max_size=20))
     if data.draw(st.booleans()):
-        body = b"\x6f" + data.draw(_length_fields(len(body))) + body
+        claimed = len(body) + data.draw(st.one_of(st.just(0), st.integers(1, 300)))
+        body = b"\x6f" + data.draw(_length_fields(claimed)) + body
 
     assert _fci_file_size(list(body)) == size
+
+
+@given(data=st.data())
+def test_fci_file_size_refuses_an_fci_with_no_size_in_it(data):
+    """Sub-TLVs of every other kind, and perhaps a last byte too few to start another, with and
+    without the template. The walk reaches the end without a size, and says so rather than answer
+    with a size the card never gave."""
+    body = b"".join(data.draw(_NO_SIZE_SUB_TLVS)) + data.draw(st.binary(max_size=1))
+    if data.draw(st.booleans()):
+        body = b"\x6f" + data.draw(_length_fields(len(body))) + body
+
+    with pytest.raises(RuntimeError, match="not found"):
+        _fci_file_size(list(body))
+
+
+def test_fci_file_size_tells_a_missing_size_from_a_size_of_zero():
+    """0 is a size a file can have, so it cannot also mean that there is none."""
+    with pytest.raises(RuntimeError, match="not found"):
+        _fci_file_size([0x6F, 0x00])
+    assert _fci_file_size([0x6F, 0x03, 0x81, 0x01, 0x00]) == 0
+
+
+@given(data=st.data())
+def test_fci_file_size_stops_at_a_sub_tlv_it_cannot_read(data):
+    """A length ber_length refuses, or one that runs past the end, ends the walk, and a size
+    behind it is not read. Nor is a size whose own value runs past the end."""
+    before = b"".join(data.draw(st.lists(_sub_tlv(_OTHER_TAGS, st.binary(max_size=20)),
+                                         max_size=3)))
+    size_tlv = bytes([data.draw(st.sampled_from([0x80, 0x81])), 0x01,
+                      data.draw(st.integers(1, 255))])
+    tag = data.draw(st.one_of(st.sampled_from([0x80, 0x81]), _OTHER_TAGS))
+    if data.draw(st.booleans()):
+        bad = bytes([tag]) + data.draw(st.sampled_from([b"\x80", b"\xff"]))
+    else:
+        past_the_end = len(size_tlv) + data.draw(st.integers(1, 300))
+        bad = bytes([tag]) + data.draw(_length_fields(past_the_end))
+    body = before + bad + size_tlv
+    if data.draw(st.booleans()):
+        body = b"\x6f" + data.draw(_length_fields(len(body))) + body
+
+    with pytest.raises(RuntimeError, match="not found"):
+        _fci_file_size(list(body))
+
+
+@given(data=st.data())
+def test_fci_file_size_reads_only_as_far_as_the_template_goes(data):
+    """Data that starts with 6F and a readable length is the template, and the walk ends where the
+    template does: a size after it is not part of the FCI, and is not read."""
+    inside = b"".join(data.draw(_NO_SIZE_SUB_TLVS))
+    after = bytes([data.draw(st.sampled_from([0x80, 0x81])), 0x01, data.draw(st.integers(0, 255))])
+    fci = b"\x6f" + data.draw(_length_fields(len(inside))) + inside + after
+
+    with pytest.raises(RuntimeError, match="not found"):
+        _fci_file_size(list(fci))
 
 
 @given(data=st.binary(max_size=300))
@@ -226,15 +309,27 @@ def test_der_total_length_reads_back_the_length_of_the_sequence_it_was_given(bod
     assert _der_total_length(header + body + padding, "EF") == len(header) + len(body)
 
 
-@given(buf=st.one_of(st.binary(max_size=300), st.binary(max_size=300).map(lambda b: b"\x30" + b)))
-def test_der_total_length_never_claims_more_than_the_buffer_holds(buf):
-    """The clause it broke until it checked: a total past the end of the buffer, which a slice
-    then cut short without a word."""
-    try:
-        total = _der_total_length(buf, "EF")
-    except RuntimeError:
-        return
-    assert 2 <= total <= len(buf)
+# A whole TLV under any tag but SEQUENCE: only the first byte tells it apart from one.
+_WHOLE_TLV_NOT_A_SEQUENCE = st.tuples(
+    st.integers(0, 255).filter(lambda tag: tag != 0x30), st.binary(max_size=300),
+).flatmap(lambda t: _length_fields(len(t[1])).map(lambda field: bytes([t[0]]) + field + t[1]))
+
+
+@given(buf=st.one_of(st.binary(max_size=300), st.binary(max_size=300).map(lambda b: b"\x30" + b),
+                     _UNREADABLE_LENGTHS.map(lambda field: b"\x30" + field),
+                     _WHOLE_TLV_NOT_A_SEQUENCE))
+def test_der_total_length_returns_the_total_only_when_the_whole_sequence_is_there(buf):
+    """Any bytes, whole TLVs under another tag among them. The total when they start with a
+    SEQUENCE whose length ber_length reads and whose content is all there, and a refusal otherwise.
+    Until it checked the last of these, it returned a total past the end of the buffer, and a
+    slice then cut the certificate short without a word."""
+    decoded = ber_length(buf, 1) if buf[:1] == b"\x30" else None
+    total = None if decoded is None else decoded[0] + decoded[1]
+    if total is not None and total <= len(buf):
+        assert _der_total_length(buf, "EF") == total
+    else:
+        with pytest.raises(RuntimeError):
+            _der_total_length(buf, "EF")
 
 
 # --- transmit_collect -------------------------------------------------------------
@@ -278,19 +373,55 @@ def test_transmit_collect_reads_back_a_response_however_the_card_splits_it(respo
     assert not card.answers, "it stopped before the card's last answer"
 
 
+@given(extra=st.integers(1, 600), data=st.data())
+def test_transmit_collect_refuses_a_response_past_the_limit_however_the_card_splits_it(
+        extra, data):
+    """The other side of the test above, whole in the first answer or spread over the chain.
+    Until the first answer was checked too, a response past the limit came back when it came in
+    one piece, and was refused when it came in two."""
+    length = _MAX_RESPONSE_BYTES + extra
+    first = data.draw(st.one_of(st.just(length), st.integers(0, length)))
+    rest = length - first
+    cuts = sorted(data.draw(st.sets(st.integers(1, rest - 1), max_size=20))) if rest >= 2 else []
+    sizes = [b - a for a, b in zip([0] + cuts, cuts + [rest])] if rest else []
+    sw1 = data.draw(st.integers(0, 255).filter(lambda b: b != 0x61))
+    statuses = [0x61] * len(sizes) + [sw1]
+    card = _ScriptedCard([([0xAA] * n, status, 0x00)
+                          for n, status in zip([first] + sizes, statuses)])
+
+    with pytest.raises(RuntimeError, match="exceeded"):
+        transmit_collect(card, _APDU)
+
+
 @given(first=st.integers(0, _MAX_RESPONSE_BYTES + 1000), step=st.integers(1, 300))
 def test_transmit_collect_stops_after_exactly_as_many_get_responses_as_the_limit_allows(
         first, step):
     """A chain that never ends, ``step`` bytes at a time after a first answer of ``first``. The
     count is exact, so the bound in the docstring is reached and not merely respected: the first
-    GET RESPONSE that takes the response past the limit is the last one sent."""
+    GET RESPONSE that takes the response past the limit is the last one sent, and a first answer
+    already past it is refused before any."""
     card = _ScriptedCard([([0xAA] * first, 0x61, 0x00)] + [([0xAA] * step, 0x61, 0x00)] * 5000)
 
     with pytest.raises(RuntimeError, match="exceeded"):
         transmit_collect(card, _APDU)
     get_responses = len(card.sent) - 1
-    assert get_responses == max(1, (_MAX_RESPONSE_BYTES - first) // step + 1)
+    assert get_responses == max(0, (_MAX_RESPONSE_BYTES - first) // step + 1)
     assert get_responses <= _MAX_RESPONSE_BYTES + 1
+
+
+@given(first=st.binary(max_size=300),
+       chunks=st.lists(st.binary(min_size=1, max_size=50), max_size=10), data=st.data())
+def test_transmit_collect_refuses_a_get_response_that_brings_nothing_while_more_is_announced(
+        first, chunks, data):
+    """Wherever in the chain it comes. Ending there would hand back a response the card says is
+    not complete, and asking again could go on forever."""
+    answers = [(list(chunk), 0x61, data.draw(st.integers(0, 255))) for chunk in [first, *chunks]]
+    answers.append(([], 0x61, data.draw(st.integers(0, 255))))
+    card = _ScriptedCard(answers)
+
+    with pytest.raises(RuntimeError, match="no data"):
+        transmit_collect(card, _APDU)
+    assert len(card.sent) == len(answers), "it went on past the empty answer"
 
 
 @given(script=st.lists(st.tuples(st.integers(0, 40), st.integers(0, 255), st.integers(0, 255)),

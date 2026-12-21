@@ -67,15 +67,21 @@ def transmit_collect(conn, apdu) -> tuple:
     Returns ``(data, sw1, sw2)`` with all response chunks concatenated: loops while the card
     announces more data, as a T=0 stack may deliver a long response in chunks. Raises rather than
     loop without end: when a GET RESPONSE brings no data while more is announced, and when the
-    response grows past ``_MAX_RESPONSE_BYTES``.
+    response is longer than ``_MAX_RESPONSE_BYTES``, the first answer alone included.
 
     So it ends whatever the card answers, as long as each transmit returns: every GET RESPONSE
     that keeps the chain going brings at least one byte, and the bytes are capped. That allows at
     most ``_MAX_RESPONSE_BYTES + 1`` of them, all of them only when the first answer brought no
-    data. And a response of up to ``_MAX_RESPONSE_BYTES`` comes back whole and in order with the
-    last status word, however the card splits it, as long as no chunk after the first is empty."""
+    data, and none when the first answer is already too long. A response of up to
+    ``_MAX_RESPONSE_BYTES`` comes back whole and in order with the last status word, however the
+    card splits it, as long as no chunk after the first is empty. A longer one is refused however
+    the card splits it, so what comes back never holds more than ``_MAX_RESPONSE_BYTES`` bytes."""
     data, sw1, sw2 = conn.transmit(list(apdu))
     buf = list(data)
+    if len(buf) > _MAX_RESPONSE_BYTES:
+        # No answer to a short APDU holds this much. Refused here as the chain below refuses it,
+        # so that the limit does not depend on how the card splits a response.
+        raise RuntimeError(f"Response exceeded {_MAX_RESPONSE_BYTES} bytes.")
     while sw1 == 0x61:
         data, sw1, sw2 = conn.transmit([0x00, 0xC0, 0x00, 0x00, sw2])
         buf.extend(data)

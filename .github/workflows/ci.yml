@@ -122,7 +122,8 @@ jobs:
   # reviews and 385 deterministic tests, so leaving it archived was never defensible. The deep
   # property profile covers what the sweep cannot walk through: combined damage, and sampled
   # verification times across a hundred-year horizon. Procedure and acceptance criteria for both
-  # are in docs/security-invariants.md.
+  # are in docs/security-invariants.md. The last step is a check of another kind, on the tests of
+  # the card readers.
   sweep:
     runs-on: ubuntu-latest
     steps:
@@ -146,6 +147,10 @@ jobs:
       # interpreter finds them, and this way the matrix stays fast.
       - name: Run the deep property profile
         run: FIRMAUY_DEEP=1 uv run pytest tests/test_properties_timestamp.py -q
+      # Card readers broken on purpose, and the contract tests have to catch each one. Without this
+      # a contract test that got weaker would go unnoticed, since the real readers still pass it.
+      - name: Check that the contract tests catch broken card readers
+        run: FIRMAUY_MUTANTS=1 uv run pytest tests/test_tlv_mutants.py -q
 
   build:
     runs-on: ubuntu-latest

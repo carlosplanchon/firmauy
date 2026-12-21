@@ -46,4 +46,4 @@ uv sync
 FIRMAUY_MUTANTS=1 uv run pytest tests/test_tlv_mutants.py -v
 ```
 
-It takes about a minute, so the normal suite skips it and only checks that every one of those edits still applies. The result can be reproduced with the Hypothesis release in `uv.lock`, which `uv sync` installs, and the same Python version. With others, the same seed draws other examples.
+It takes about a minute, so the normal suite skips it and only checks that every one of those edits still applies. CI runs it in the `sweep` job, on every pull request and every push to main. The result can be reproduced with the Hypothesis release in `uv.lock`, which `uv sync` installs, and the same Python version. With others, the same seed draws other examples.

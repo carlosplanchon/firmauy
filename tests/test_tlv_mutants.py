@@ -10,7 +10,8 @@ are kept here, each one an edit to the source of a real one, and each has to fai
 file on its own, with the number of examples of a normal run and with every one of the SEEDS.
 
 It runs the contract file some three hundred times, about a minute, so it is not part of the
-normal suite. To run it, or a single mutant with -k and its name:
+normal suite. CI runs it in the `sweep` job, on every pull request and every push to main. To run
+it here, or a single mutant with -k and its name:
 
     FIRMAUY_MUTANTS=1 uv run pytest tests/test_tlv_mutants.py -v
 

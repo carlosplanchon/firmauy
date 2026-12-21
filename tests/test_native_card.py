@@ -19,7 +19,7 @@ from cryptography.x509.oid import NameOID
 
 from firmauy import native_card
 from firmauy.card_reader import _MAX_RESPONSE_BYTES
-from firmauy.errors import PinFormatError, PinLastTryError, PinLockedError
+from firmauy.errors import CertificateError, PinFormatError, PinLastTryError, PinLockedError
 from firmauy.native_card import _ALGO_HASH, check_pin_status, sign_message, verify_pin
 
 # APDU headers from docs/card-protocol.md.
@@ -372,7 +372,39 @@ def test_read_signing_certificate_tolerates_ef_padding(monkeypatch, padding):
 
 def test_read_signing_certificate_rejects_non_der_content(monkeypatch):
     monkeypatch.setattr(native_card, "read_file", lambda conn, fid: list(b"\x00garbage"))
-    with pytest.raises(RuntimeError, match="DER SEQUENCE"):
+    with pytest.raises(CertificateError, match="DER SEQUENCE"):
+        native_card.read_signing_certificate(FakeConn())
+
+
+@pytest.mark.parametrize("keep", [4, 100, -1], ids=["header-only", "100-bytes", "one-byte-short"])
+def test_read_signing_certificate_refuses_a_certificate_cut_short(monkeypatch, keep):
+    """read_file hands back as many bytes as the card declares for the file. A card that declares
+    fewer than the certificate it holds leaves a buffer that ends early, and slicing it to the
+    length the certificate declares used to cut it short without a word, so the failure surfaced
+    one step later as a parse error from cryptography."""
+    der = _make_cert().public_bytes(Encoding.DER)
+    monkeypatch.setattr(native_card, "read_file", lambda conn, fid: list(der[:keep]))
+    with pytest.raises(CertificateError, match=f"holds {len(der[:keep])} bytes, fewer than"):
+        native_card.read_signing_certificate(FakeConn())
+
+
+def test_read_signing_certificate_refuses_a_sequence_that_is_not_a_certificate(monkeypatch):
+    """The length holds up and the content is still not a certificate: cryptography's ValueError
+    comes out as the same CertificateError, with its text kept as the detail."""
+    monkeypatch.setattr(native_card, "read_file", lambda conn, fid: list(b"\x30\x03\x02\x01\x00"))
+    with pytest.raises(CertificateError, match="cannot be read") as caught:
+        native_card.read_signing_certificate(FakeConn())
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
+def test_a_card_failing_while_the_certificate_is_read_is_not_a_certificate_error(monkeypatch):
+    """Only what the bytes say is about the certificate. Losing the card halfway through reading
+    them is not, and has to keep reaching the caller as the card error it is."""
+    def card_gone(conn, fid):
+        raise RuntimeError("READ BINARY @248 failed (SW=6F00).")
+
+    monkeypatch.setattr(native_card, "read_file", card_gone)
+    with pytest.raises(RuntimeError, match="READ BINARY"):
         native_card.read_signing_certificate(FakeConn())
 
 

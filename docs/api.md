@@ -581,6 +581,9 @@ The hierarchy, under a common `FirmaUYError` base:
   left, or none, which firmauy will not spend) are refusals before anything reaches it.
 - `CertificateError`: base, with `CertificateNotFoundError`, `CertificateNotValidError` (expired
   or not yet valid) and `SigningKeyNotFoundError`, plus `TokenNotFoundError` for the PKCS#11 module.
+  The native path also raises `CertificateError` itself when the certificate the card hands over
+  cannot be read: cut short, with a malformed length, or not a certificate at all. A failure to
+  talk to the card while reading it stays the card error it is.
 - `OutputExistsError`: the output file exists and `overwrite` was not passed (carries `path`).
   Also raised when a file appears at that path *while* the signature is being made, which the
   up-front check cannot see.

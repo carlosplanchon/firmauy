@@ -33,7 +33,13 @@ from pyhanko_certvalidator.registry import SimpleCertificateStore
 
 from firmauy.card_reader import ber_length, check_sw, read_file, transmit_collect
 from firmauy.cert_utils import to_asn1_cert, to_asn1_certs
-from firmauy.errors import IncorrectPinError, PinFormatError, PinLastTryError, PinLockedError
+from firmauy.errors import (
+    CertificateError,
+    IncorrectPinError,
+    PinFormatError,
+    PinLastTryError,
+    PinLockedError,
+)
 from firmauy.national_ca import load_bundled_trust_anchors
 
 CERT_FID = 0xB001   # signing certificate EF (public, no PIN)
@@ -51,13 +57,20 @@ _ALGO_HASH = {v: k for k, v in ALGO_ID.items()}
 # ── Certificate ─────────────────────────────────────────────────────────────────
 
 def _der_total_length(buf: bytes, what: str) -> int:
-    """Total length (header + content) of the DER SEQUENCE at the start of ``buf``."""
+    """Total length (header + content) of the DER SEQUENCE at the start of ``buf``.
+
+    ``buf`` has to hold all of it. RuntimeError when it does not start with a SEQUENCE, when the
+    length is malformed, and when the buffer ends before the length it declares, which a slice
+    would otherwise cut short without a word."""
     if len(buf) < 2 or buf[0] != 0x30:
         raise RuntimeError(f"{what} does not start with a DER SEQUENCE.")
     decoded = ber_length(buf, 1)        # shared short/long-form decoder from card_reader
     if decoded is None:
         raise RuntimeError(f"Malformed DER length in {what}.")
     length, start = decoded
+    if start + length > len(buf):
+        raise RuntimeError(
+            f"{what} holds {len(buf)} bytes, fewer than the {start + length} its DER length declares.")
     return start + length
 
 
@@ -65,13 +78,21 @@ def read_signing_certificate(conn) -> "_crypto_x509.Certificate":
     """Read the public signing certificate (EF B001) and return it as a cryptography x509 object.
 
     No PIN required; the certificate is public. Returned as a ``cryptography`` certificate so the CLI
-    display helpers and the XAdES signer can consume it unchanged."""
+    display helpers and the XAdES signer can consume it unchanged.
+
+    Raises CertificateError when the file does not hold a readable certificate: no DER SEQUENCE at
+    its start, a length that is malformed or runs past the file, or content cryptography cannot
+    parse. A failure to talk to the card while reading the file is not about the certificate, and
+    passes through unchanged."""
     der = bytes(read_file(conn, CERT_FID))
     # read_file returns the EF's full allocated size (FCI tag 81), which may exceed the certificate
     # (zero/FF padding after the DER on some personalizations); trim to the outer SEQUENCE length,
     # since load_der_x509_certificate rejects any trailing byte (ParseError: ExtraData).
-    der = der[:_der_total_length(der, "EF B001")]
-    return _crypto_x509.load_der_x509_certificate(der)
+    try:
+        der = der[:_der_total_length(der, "EF B001")]
+        return _crypto_x509.load_der_x509_certificate(der)
+    except (RuntimeError, ValueError) as exc:
+        raise CertificateError(f"The signing certificate on the card cannot be read: {exc}") from exc
 
 
 # ── PIN ───────────────────────────────────────────────────────────────────────

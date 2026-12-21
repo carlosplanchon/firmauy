@@ -3,9 +3,10 @@
 
 """The contracts of the readers that parse what a card sends, each clause held by a test.
 
-ber_length, _tlv_value, parse_bio, _fci_file_size and transmit_collect read bytes that came from
-outside, and each docstring states what the function promises on any such input: when it hands a
-value back, which value, when it refuses, and that it ends. A model of these functions in a proof
+ber_length, _tlv_value, parse_bio, _fci_file_size and transmit_collect in card_reader, and
+_der_total_length in native_card, read bytes that came from outside, and each docstring states
+what the function promises on any such input: when it hands a value back, which value, when it
+refuses, and that it ends. A model of these functions in a proof
 assistant is worth exactly as much as the statements it proves, so the statements come first,
 held here against the code as it runs.
 
@@ -30,6 +31,7 @@ from firmauy.card_reader import (
     parse_bio,
     transmit_collect,
 )
+from firmauy.native_card import _der_total_length
 
 
 def _length_fields(length: int):
@@ -211,6 +213,28 @@ def test_fci_file_size_returns_a_size_or_refuses_for_any_bytes(data):
     except RuntimeError:
         return
     assert isinstance(got, int) and got >= 0
+
+
+# --- _der_total_length ------------------------------------------------------------
+
+@given(body=st.binary(max_size=600), padding=st.binary(max_size=40), data=st.data())
+def test_der_total_length_reads_back_the_length_of_the_sequence_it_was_given(body, padding, data):
+    """Whatever follows the SEQUENCE is left out, such as the padding a certificate file carries
+    past the certificate."""
+    header = b"\x30" + data.draw(_length_fields(len(body)))
+
+    assert _der_total_length(header + body + padding, "EF") == len(header) + len(body)
+
+
+@given(buf=st.one_of(st.binary(max_size=300), st.binary(max_size=300).map(lambda b: b"\x30" + b)))
+def test_der_total_length_never_claims_more_than_the_buffer_holds(buf):
+    """The clause it broke until it checked: a total past the end of the buffer, which a slice
+    then cut short without a word."""
+    try:
+        total = _der_total_length(buf, "EF")
+    except RuntimeError:
+        return
+    assert 2 <= total <= len(buf)
 
 
 # --- transmit_collect -------------------------------------------------------------

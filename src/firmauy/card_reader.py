@@ -74,8 +74,10 @@ def transmit_collect(conn, apdu) -> tuple:
     most ``_MAX_RESPONSE_BYTES + 1`` of them, all of them only when the first answer brought no
     data, and none when the first answer is already too long. A response of up to
     ``_MAX_RESPONSE_BYTES`` comes back whole and in order with the last status word, however the
-    card splits it, as long as no chunk after the first is empty. A longer one is refused however
-    the card splits it, so what comes back never holds more than ``_MAX_RESPONSE_BYTES`` bytes."""
+    card splits it, as long as no chunk between the first and the last is empty. The last one may
+    be, as when the card ends the chain with an error, whose status word is then the one returned.
+    A longer response is refused however the card splits it, so what comes back never holds more
+    than ``_MAX_RESPONSE_BYTES`` bytes."""
     data, sw1, sw2 = conn.transmit(list(apdu))
     buf = list(data)
     if len(buf) > _MAX_RESPONSE_BYTES:

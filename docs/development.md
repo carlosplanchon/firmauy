@@ -36,3 +36,14 @@ The script prints ready-to-run `firmauy list-certs` / `firmauy sign-pdf` command
 The token persists under `.softhsm`, so this doubles as a normal development loop: run `firmauy` by hand as often as you like (signing test PDFs, trying signature positions with `--x1/--y1/...`, exercising `sign-pdf-batch`, reproducing a reported bug) while iterating on the code, without the card and without risking PIN lockout. The real card is then only needed for a final validation run and for middleware-specific behaviour.
 
 The same setup powers the end-to-end integration tests (`tests/test_integration_pkcs11.py`, `test_integration_xades.py`, `test_integration_cms.py`) that exercise the real PKCS#11 path: signing PDF (PAdES), XML (XAdES) and arbitrary files (CAdES/.p7s) plus cryptographic verification of the result, and the selection/error branches that are unsafe to reproduce on the real card (expired certificate, certificate without a private key, multiple tokens, certificate scoring and `--cert-id` override). They are **skipped automatically** when SoftHSM2 / OpenSC / OpenSSL (or signxml) are not installed, so `uv run pytest` works either way.
+
+## Checking that the card reader tests catch a broken reader
+
+Each function that parses what a card sends states a contract in its docstring, and `tests/test_tlv_contracts.py` holds it to that contract. `tests/test_tlv_mutants.py` checks those tests in turn: it breaks the functions on purpose, each time in a different way, and every broken one has to fail the contract tests with each of five fixed Hypothesis seeds.
+
+```bash
+uv sync
+FIRMAUY_MUTANTS=1 uv run pytest tests/test_tlv_mutants.py -v
+```
+
+It takes about a minute, so the normal suite skips it and only checks that every one of those edits still applies. The result can be reproduced with the Hypothesis release in `uv.lock`, which `uv sync` installs, and the same Python version. With others, the same seed draws other examples.

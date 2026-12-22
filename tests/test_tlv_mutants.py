@@ -158,6 +158,8 @@ MUTANTS = [
         # Both limits at once. The chain's tests caught it, and the first answer's went unnoticed.
         collect_limit_off_by_one=[("\n    if len(buf) > _MAX", "\n    if len(buf) >= _MAX"),
                                   ("\n        if len(buf) > _MAX", "\n        if len(buf) >= _MAX")],
+        collect_cuts_the_apdu_at_5=("list(apdu)", "list(apdu)[:5]"),
+        collect_cuts_the_apdu_at_260=("list(apdu)", "list(apdu)[:260]"),
         collect_wrong_le=("0x00, sw2]", "0x00, 0x00]"),
         collect_tolerates_empty_chunk=("if not data and sw1 == 0x61:", "if False:"),
         collect_returns_on_empty_chunk=(

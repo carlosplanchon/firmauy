@@ -415,6 +415,11 @@ def test_der_total_length_returns_the_total_only_when_the_whole_sequence_is_ther
 _APDU = [0x00, 0xB0, 0x00, 0x00, 0xF8]
 _GET_RESPONSE = [0x00, 0xC0, 0x00, 0x00]
 
+# Any short APDU, from the four bytes of a header alone to the longest there is. About half of them
+# are the longest, since a reader that cuts the APDU passes with every one shorter than the cut.
+_SHORT_APDUS = st.one_of(
+    st.binary(min_size=4, max_size=261), st.binary(min_size=261, max_size=261)).map(list)
+
 
 class _ScriptedCard:
     """Answers from a script of ``(data, sw1, sw2)`` and keeps every APDU it was sent. Past the
@@ -432,8 +437,8 @@ class _ScriptedCard:
         return [0xAA], 0x61, 0x01
 
 
-@given(response=st.binary(max_size=_MAX_RESPONSE_BYTES), data=st.data())
-def test_transmit_collect_reads_back_a_response_however_the_card_splits_it(response, data):
+@given(apdu=_SHORT_APDUS, response=st.binary(max_size=_MAX_RESPONSE_BYTES), data=st.data())
+def test_transmit_collect_reads_back_a_response_however_the_card_splits_it(apdu, response, data):
     """The last answer may bring a status word and no data, as an error does, and that status word
     is the one the caller has to see."""
     first = data.draw(st.integers(0, len(response)))
@@ -450,8 +455,8 @@ def test_transmit_collect_reads_back_a_response_however_the_card_splits_it(respo
     answers.append((list(chunks[-1]), sw1, sw2))
     card = _ScriptedCard(answers)
 
-    assert transmit_collect(card, _APDU) == (list(response), sw1, sw2)
-    assert card.sent == [_APDU] + [_GET_RESPONSE + [more] for more in announced]
+    assert transmit_collect(card, apdu) == (list(response), sw1, sw2)
+    assert card.sent == [apdu] + [_GET_RESPONSE + [more] for more in announced]
     assert not card.answers, "it stopped before the card's last answer"
 
 

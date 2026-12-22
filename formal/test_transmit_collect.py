@@ -3,7 +3,9 @@
 The proofs only speak of the model. Here the model and `transmit_collect` have the same
 conversations with the same card, and have to send the same APDUs and end in the same way. With a
 limit of up to 3 bytes those cover every sequence of answer sizes that a conversation can have. With
-the real limit they are the responses around it, and every value of SW1 and of SW2.
+the real limit they are the responses around it, and every value of SW1 and of SW2. All of these
+start with the same READ BINARY. The rest start with an APDU of every length that a short one can
+have, and end in every way there is.
 
 It needs the version of Lean that `lean-toolchain` names, so it is not part of the test suite.
 README.md says how to run it."""
@@ -109,10 +111,32 @@ def _around_the_limit(limit):
     yield _answers([0, *[1] * (limit + 1)], (0x90, 0x00))
 
 
+def _every_ending():
+    """With a limit of 3 bytes, a response that comes back, one too long in its first answer, one
+    that gets too long later, and one that stops bringing data."""
+    yield _answers([1, 1, 1], (0x90, 0x00))
+    yield _answers([4], (0x90, 0x00))
+    yield _answers([1, 1, 2], (0x90, 0x00))
+    yield _answers([1, 1, 0], (0x61, 0x07))
+
+
+def _every_first_apdu():
+    """One of every length that a short APDU can have, from 4 bytes, a header alone, to 261, which
+    is a header, Lc, 255 bytes of data and Le. Each of the first five bytes takes every value. With
+    the same APDU in every conversation, a reader that cut any other to its length would pass."""
+    for length in range(4, 262):
+        yield [(length + k) % 256 for k in range(length)]
+
+
+def _group(limit, conversations, first_apdus=(_READ_BINARY,)):
+    return limit, list(itertools.product(first_apdus, conversations))
+
+
 _CASES = {
-    **{f"limit of {limit}": (limit, list(_every_conversation(limit))) for limit in range(4)},
-    "status words": (_LIMIT, list(_every_status_word())),
-    "around the real limit": (_LIMIT, list(_around_the_limit(_LIMIT))),
+    **{f"limit of {limit}": _group(limit, _every_conversation(limit)) for limit in range(4)},
+    "status words": _group(_LIMIT, _every_status_word()),
+    "around the real limit": _group(_LIMIT, _around_the_limit(_LIMIT)),
+    "first APDUs": _group(3, _every_ending(), _every_first_apdu()),
 }
 
 
@@ -120,15 +144,15 @@ def _bytes(data):
     return ",".join(map(str, data))
 
 
-def _as_text(limit, answers):
+def _as_text(limit, apdu, answers):
     script = [_bytes([*data, sw1, sw2]) for data, sw1, sw2 in answers]
-    return " ".join([str(limit), _bytes(_READ_BINARY), *script])
+    return " ".join([str(limit), _bytes(apdu), *script])
 
 
 @pytest.fixture(scope="module")
 def model():
     """What the model does in each case, as the lines that its `main` writes."""
-    cases = [_as_text(limit, answers) for limit, group in _CASES.values() for answers in group]
+    cases = [_as_text(limit, *case) for limit, group in _CASES.values() for case in group]
     run = _lean("--run", _MODEL.name, text="\n".join(cases))
     assert run.returncode == 0, run.stdout + run.stderr
     lines = run.stdout.splitlines()
@@ -141,11 +165,11 @@ def model():
 def test_the_model_does_what_the_code_does(name, model, monkeypatch):
     limit, cases = _CASES[name]
     monkeypatch.setattr(card_reader, "_MAX_RESPONSE_BYTES", limit)
-    for answers, expected in zip(cases, model[name], strict=True):
+    for (apdu, answers), expected in zip(cases, model[name], strict=True):
         card = _ScriptedCard(answers)
         try:
-            data, sw1, sw2 = card_reader.transmit_collect(card, _READ_BINARY)
+            data, sw1, sw2 = card_reader.transmit_collect(card, apdu)
             outcome = _bytes([*data, sw1, sw2])
         except RuntimeError as error:
             outcome = "noData" if "no data" in str(error) else "tooLong"
-        assert " ".join([outcome, *map(_bytes, card.sent)]) == expected, answers
+        assert " ".join([outcome, *map(_bytes, card.sent)]) == expected, (apdu, answers)

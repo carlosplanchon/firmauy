@@ -40,7 +40,7 @@ A function that does nothing useful can keep a contract that says too little. Th
 
 - Every transmit returns an answer. If one raises, `transmit_collect` ends with that exception, and if one never returns, neither does the function. The model has neither case.
 - The data is a list of bytes, and SW1 and SW2 are one byte each, as pyscard returns them.
-- The model does what the Python code does. It was written by hand from the code, so this is not proved. `test_transmit_collect.py` compares the two, APDU by APDU. With a limit of up to 3 bytes it goes through every sequence of answer sizes that a conversation can have, with up to one byte past the limit in an answer. With the real limit it goes through the responses around it, and through every value of SW1 and of SW2.
+- The model does what the Python code does. It was written by hand from the code, so this is not proved. `test_transmit_collect.py` compares the two, APDU by APDU. With a limit of up to 3 bytes it goes through every sequence of answer sizes that a conversation can have, with up to one byte past the limit in an answer. With the real limit it goes through the responses around it, and through every value of SW1 and of SW2. All of these start with the same five-byte APDU, so it also goes through first APDUs of every length that a short APDU can have, from 4 to 261 bytes, each with every way a conversation can end.
 
 ## What is left out
 

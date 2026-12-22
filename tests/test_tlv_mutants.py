@@ -161,6 +161,9 @@ MUTANTS = [
         collect_cuts_the_apdu_at_5=("list(apdu)", "list(apdu)[:5]"),
         collect_cuts_the_apdu_at_260=("list(apdu)", "list(apdu)[:260]"),
         collect_wrong_le=("0x00, sw2]", "0x00, 0x00]"),
+        # GET RESPONSE always has class 00. So does every APDU firmauy sends today, and only a test
+        # that sends another class tells this one apart.
+        collect_copies_the_class=("[0x00, 0xC0", "[apdu[0], 0xC0"),
         collect_tolerates_empty_chunk=("if not data and sw1 == 0x61:", "if False:"),
         collect_returns_on_empty_chunk=(
             "if not data and sw1 == 0x61:",

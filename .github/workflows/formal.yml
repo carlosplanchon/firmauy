@@ -1,0 +1,61 @@
+name: Formal
+
+# The Lean model of transmit_collect: its proofs, and the comparison with the Python code. Not a job
+# of ci.yml because Lean is a large download that nothing else needs, so this only runs when the
+# model or the code changes. What it covers is in formal/README.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - "src/firmauy/card_reader.py"
+      - ".github/workflows/formal.yml"
+  pull_request:
+    paths:
+      - "formal/**"
+      - "src/firmauy/card_reader.py"
+      - ".github/workflows/formal.yml"
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref to save minutes.
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  transmit-collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # pyscard build deps only, as in the sweep job of ci.yml.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcsclite-dev swig
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --group dev
+      # The release that formal/lean-toolchain names. The checksum is the one GitHub publishes for
+      # that file, so moving to another release takes changing both.
+      - name: Install Lean
+        env:
+          LEAN_SHA256: dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1
+        run: |
+          version="$(sed 's/.*:v//' formal/lean-toolchain)"
+          archive="$RUNNER_TEMP/lean.tar.zst"
+          curl -sSfL --retry 3 -o "$archive" \
+            "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst"
+          echo "$LEAN_SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP/lean" --strip-components=1
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Check the proofs and compare the model with the code
+        run: uv run pytest formal -q
